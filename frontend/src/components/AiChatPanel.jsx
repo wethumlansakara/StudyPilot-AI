@@ -1,0 +1,211 @@
+import { useEffect, useRef, useState } from "react";
+
+import { askStudyPilot } from "../api/api";
+import MarkdownContent from "./MarkdownContent";
+
+function AiChatPanel({
+  scopeType = "subject",
+  scopeId = null,
+  contextLabel = "",
+  hasMaterial,
+}) {
+  const [chatHistory, setChatHistory] = useState([]);
+  const [question, setQuestion] = useState("");
+  const [asking, setAsking] = useState(false);
+
+  const chatEndRef = useRef(null);
+
+  // Start a fresh conversation whenever the scope (document/
+  // subject/all) changes, so answers never mix contexts.
+  useEffect(() => {
+    setChatHistory([]);
+  }, [scopeType, scopeId]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({
+      behavior: "smooth",
+    });
+  }, [chatHistory, asking]);
+
+  async function handleAsk() {
+    const trimmedQuestion = question.trim();
+
+    if (!trimmedQuestion || asking) {
+      return;
+    }
+
+    setQuestion("");
+    setAsking(true);
+
+    try {
+      const result = await askStudyPilot(
+        trimmedQuestion,
+        {
+          subjectId: scopeType === "subject" ? scopeId : null,
+          documentId: scopeType === "document" ? scopeId : null,
+        }
+      );
+
+      setChatHistory((current) => [
+        ...current,
+        {
+          id: `${Date.now()}-${current.length}`,
+          question: trimmedQuestion,
+          answer: result.answer,
+          sources: result.sources || [],
+        },
+      ]);
+    } catch (err) {
+      setChatHistory((current) => [
+        ...current,
+        {
+          id: `${Date.now()}-${current.length}`,
+          question: trimmedQuestion,
+          answer: "",
+          error:
+            err.message ||
+            "Could not get an AI answer.",
+        },
+      ]);
+    } finally {
+      setAsking(false);
+    }
+  }
+
+  function handleQuestionKeyDown(event) {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      handleAsk();
+    }
+  }
+
+  const title =
+    scopeType === "document"
+      ? `📄 ${contextLabel}`
+      : scopeType === "subject"
+      ? contextLabel
+      : "All Materials";
+
+  const subtitle =
+    scopeType === "document"
+      ? "Answers will use only this document."
+      : scopeType === "subject"
+      ? "Answers will use only the uploaded material from this subject."
+      : "Answers will use anything you've uploaded, across every subject.";
+
+  return (
+    <section className="rounded-2xl border border-border bg-surface p-6">
+
+      <div>
+        <p className="text-sm font-semibold uppercase tracking-wider text-indigo-500">
+          StudyPilot AI
+        </p>
+
+        <h3 className="mt-2 truncate text-xl font-bold text-foreground">
+          {title}
+        </h3>
+
+        <p className="mt-2 text-sm text-muted-foreground">
+          {subtitle}
+        </p>
+      </div>
+
+      <div className="mt-6 max-h-96 space-y-4 overflow-y-auto rounded-xl border border-border bg-surface-muted/50 p-5">
+
+        {!hasMaterial ? (
+          <div>
+            <p className="text-sm text-foreground-soft">
+              AI becomes available after you upload study material.
+            </p>
+
+            <p className="mt-2 text-sm text-foreground">
+              Example: Explain the main concepts from my lecture.
+            </p>
+          </div>
+        ) : chatHistory.length === 0 ? (
+          <div>
+            <p className="text-sm text-foreground-soft">
+              Ask a question about this material.
+            </p>
+
+            <p className="mt-2 text-sm text-foreground">
+              Example: Explain the main concepts from my lecture.
+            </p>
+          </div>
+        ) : (
+          chatHistory.map((entry) => (
+            <div key={entry.id} className="space-y-2">
+
+              <div className="ml-auto max-w-[85%] rounded-xl rounded-br-sm bg-indigo-600 px-4 py-2.5 text-sm text-white">
+                {entry.question}
+              </div>
+
+              {entry.error ? (
+                <div className="mr-auto max-w-[85%] rounded-xl rounded-bl-sm border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-sm text-red-400">
+                  {entry.error}
+                </div>
+              ) : (
+                <div className="mr-auto max-w-[85%] rounded-xl rounded-bl-sm border border-border bg-surface px-4 py-3">
+
+                  <MarkdownContent content={entry.answer} />
+
+                  {entry.sources?.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {entry.sources.map((source, index) => (
+                        <span
+                          key={`${entry.id}-${index}`}
+                          className="rounded-full border border-border bg-surface-muted px-2.5 py-1 text-xs text-muted-foreground"
+                        >
+                          {source.filename} · p.{source.page}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                </div>
+              )}
+
+            </div>
+          ))
+        )}
+
+        {asking && (
+          <div className="mr-auto max-w-[85%] rounded-xl rounded-bl-sm border border-border bg-surface px-4 py-2.5 text-sm text-muted-foreground">
+            Thinking...
+          </div>
+        )}
+
+        <div ref={chatEndRef} />
+
+      </div>
+
+      <textarea
+        value={question}
+        onChange={(event) =>
+          setQuestion(event.target.value)
+        }
+        onKeyDown={handleQuestionKeyDown}
+        disabled={!hasMaterial || asking}
+        rows={3}
+        placeholder="Ask StudyPilot a question..."
+        className="mt-5 w-full resize-none rounded-xl border border-border bg-page px-4 py-3 text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
+      />
+
+      <button
+        type="button"
+        onClick={handleAsk}
+        disabled={
+          !hasMaterial ||
+          asking ||
+          !question.trim()
+        }
+        className="mt-4 w-full rounded-xl bg-indigo-600 px-5 py-3 font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {asking ? "Thinking..." : "Ask StudyPilot"}
+      </button>
+
+    </section>
+  );
+}
+
+export default AiChatPanel;

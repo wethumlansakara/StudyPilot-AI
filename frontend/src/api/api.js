@@ -1,0 +1,1147 @@
+const API_BASE_URL = "http://127.0.0.1:8000";
+
+
+// ============================================================
+// AUTH HEADER
+// ============================================================
+
+function getAuthHeaders() {
+  const token = localStorage.getItem("access_token");
+
+  return {
+    Authorization: `Bearer ${token}`,
+  };
+}
+
+
+// ============================================================
+// HEALTH CHECK
+// ============================================================
+
+export async function checkBackendHealth() {
+  const response = await fetch(
+    `${API_BASE_URL}/health`
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      "Could not connect to StudyPilot backend."
+    );
+  }
+
+  return response.json();
+}
+
+
+// ============================================================
+// REGISTER
+// ============================================================
+
+export async function registerUser(
+  name,
+  email,
+  password
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/auth/register`,
+    {
+      method: "POST",
+
+      headers: {
+        "Content-Type": "application/json",
+      },
+
+      body: JSON.stringify({
+        name,
+        email,
+        password,
+      }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail || "Could not create account."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// LOGIN
+// ============================================================
+
+export async function loginUser(
+  email,
+  password
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/auth/login`,
+    {
+      method: "POST",
+
+      headers: {
+        "Content-Type": "application/json",
+      },
+
+      body: JSON.stringify({
+        email,
+        password,
+      }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail || "Could not sign in."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// CURRENT USER
+// ============================================================
+
+export async function getCurrentUser() {
+  const token = localStorage.getItem(
+    "access_token"
+  );
+
+  if (!token) {
+    throw new Error(
+      "No authentication token found."
+    );
+  }
+
+  const response = await fetch(
+    `${API_BASE_URL}/auth/me`,
+    {
+      method: "GET",
+
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      localStorage.removeItem(
+        "access_token"
+      );
+    }
+
+    throw new Error(
+      data.detail ||
+        "Could not load user information."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// SUBJECTS
+// ============================================================
+
+// Get all subjects
+export async function getSubjects() {
+  const response = await fetch(
+    `${API_BASE_URL}/subjects`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load subjects."
+    );
+  }
+
+  return data;
+}
+
+
+// Create subject
+export async function createSubject(
+  name,
+  description = null
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/subjects`,
+    {
+      method: "POST",
+
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+
+      body: JSON.stringify({
+        name,
+        description,
+      }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not create subject."
+    );
+  }
+
+  return data;
+}
+
+
+// Get one subject
+export async function getSubject(
+  subjectId
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/subjects/${subjectId}`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load subject."
+    );
+  }
+
+  return data;
+}
+
+
+// Delete subject
+export async function deleteSubject(
+  subjectId
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/subjects/${subjectId}`,
+    {
+      method: "DELETE",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not delete subject."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// DOCUMENTS
+// ============================================================
+
+// Get all documents belonging to logged-in student
+export async function getDocuments() {
+  const response = await fetch(
+    `${API_BASE_URL}/documents`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load study materials."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// UPLOAD PDF
+// ============================================================
+
+export async function uploadPdf(
+  file,
+  subjectId = null
+) {
+  const formData = new FormData();
+
+  formData.append(
+    "file",
+    file
+  );
+
+  const params = new URLSearchParams();
+
+  if (subjectId !== null && subjectId !== undefined && subjectId !== "") {
+    params.set("subject_id", subjectId);
+  }
+
+  const query = params.toString();
+
+  const response = await fetch(
+    `${API_BASE_URL}/upload-pdf${query ? `?${query}` : ""}`,
+    {
+      method: "POST",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+
+      body: formData,
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not upload PDF."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// DELETE DOCUMENT
+// ============================================================
+
+export async function deleteDocument(
+  documentId
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/documents/${documentId}`,
+    {
+      method: "DELETE",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not delete document."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// SEMANTIC SEARCH
+// ============================================================
+
+export async function searchSubject(
+  question,
+  subjectId,
+  topK = 3
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/search`,
+    {
+      method: "POST",
+
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+
+      body: JSON.stringify({
+        question,
+        subject_id: Number(subjectId),
+        top_k: topK,
+      }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not search study materials."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// ASK STUDYPILOT AI
+// ============================================================
+
+export async function askStudyPilot(
+  question,
+  { subjectId = null, documentId = null, topK = 3 } = {}
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/ask`,
+    {
+      method: "POST",
+
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+
+      body: JSON.stringify({
+        question,
+        subject_id: subjectId !== null ? Number(subjectId) : null,
+        document_id: documentId !== null ? Number(documentId) : null,
+        top_k: topK,
+      }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not get an AI answer."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// AI SUMMARIES
+// ============================================================
+
+// Generate a new summary (per document, or subject-wide if documentId is null)
+export async function generateSummary(
+  subjectId,
+  documentId,
+  summaryType = "short"
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/summarize`,
+    {
+      method: "POST",
+
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+
+      body: JSON.stringify({
+        subject_id: Number(subjectId),
+        document_id:
+          documentId === null || documentId === ""
+            ? null
+            : Number(documentId),
+        summary_type: summaryType,
+      }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not generate summary."
+    );
+  }
+
+  return data;
+}
+
+
+// List saved summaries, optionally filtered by subject/document
+export async function getSummaries(
+  subjectId,
+  documentId
+) {
+  const params = new URLSearchParams();
+
+  if (subjectId !== undefined && subjectId !== null) {
+    params.set("subject_id", subjectId);
+  }
+
+  if (documentId !== undefined && documentId !== null) {
+    params.set("document_id", documentId);
+  }
+
+  const query = params.toString();
+
+  const response = await fetch(
+    `${API_BASE_URL}/summaries${query ? `?${query}` : ""}`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load summaries."
+    );
+  }
+
+  return data;
+}
+
+
+// Delete a saved summary
+export async function deleteSummary(
+  summaryId
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/summaries/${summaryId}`,
+    {
+      method: "DELETE",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not delete summary."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// QUIZZES
+// ============================================================
+
+// Generate a new quiz (per document, or subject-wide if documentId is null)
+export async function generateQuiz(
+  subjectId,
+  documentId,
+  numMcq = 5,
+  numWritten = 2,
+  title = null
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/quizzes`,
+    {
+      method: "POST",
+
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+
+      body: JSON.stringify({
+        subject_id: Number(subjectId),
+        document_id:
+          documentId === null || documentId === ""
+            ? null
+            : Number(documentId),
+        num_mcq: Number(numMcq),
+        num_written: Number(numWritten),
+        title,
+      }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not generate quiz."
+    );
+  }
+
+  return data;
+}
+
+
+// List quizzes, optionally filtered by subject/document
+export async function getQuizzes(
+  subjectId,
+  documentId
+) {
+  const params = new URLSearchParams();
+
+  if (subjectId !== undefined && subjectId !== null) {
+    params.set("subject_id", subjectId);
+  }
+
+  if (documentId !== undefined && documentId !== null) {
+    params.set("document_id", documentId);
+  }
+
+  const query = params.toString();
+
+  const response = await fetch(
+    `${API_BASE_URL}/quizzes${query ? `?${query}` : ""}`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load quizzes."
+    );
+  }
+
+  return data;
+}
+
+
+// Get one quiz for taking (answers are not included)
+export async function getQuiz(
+  quizId
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/quizzes/${quizId}`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load quiz."
+    );
+  }
+
+  return data;
+}
+
+
+// Delete a quiz
+export async function deleteQuiz(
+  quizId
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/quizzes/${quizId}`,
+    {
+      method: "DELETE",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not delete quiz."
+    );
+  }
+
+  return data;
+}
+
+
+// Submit answers and get the quiz graded
+export async function submitQuizAttempt(
+  quizId,
+  answers
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/quizzes/${quizId}/attempts`,
+    {
+      method: "POST",
+
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+
+      body: JSON.stringify({ answers }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not submit quiz attempt."
+    );
+  }
+
+  return data;
+}
+
+
+// List past attempts for one quiz
+export async function getQuizAttempts(
+  quizId
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/quizzes/${quizId}/attempts`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load quiz attempts."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// FLASHCARDS
+// ============================================================
+
+// Generate a new flashcard deck (per document, or subject-wide if documentId is null)
+export async function generateFlashcards(
+  subjectId,
+  documentId,
+  numCards = 10
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/flashcards`,
+    {
+      method: "POST",
+
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+
+      body: JSON.stringify({
+        subject_id: Number(subjectId),
+        document_id:
+          documentId === null || documentId === ""
+            ? null
+            : Number(documentId),
+        num_cards: Number(numCards),
+      }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not generate flashcards."
+    );
+  }
+
+  return data;
+}
+
+
+// List flashcard decks, optionally filtered by subject/document
+export async function getFlashcardDecks(
+  subjectId,
+  documentId
+) {
+  const params = new URLSearchParams();
+
+  if (subjectId !== undefined && subjectId !== null) {
+    params.set("subject_id", subjectId);
+  }
+
+  if (documentId !== undefined && documentId !== null) {
+    params.set("document_id", documentId);
+  }
+
+  const query = params.toString();
+
+  const response = await fetch(
+    `${API_BASE_URL}/flashcards${query ? `?${query}` : ""}`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load flashcard decks."
+    );
+  }
+
+  return data;
+}
+
+
+// Get one deck with all of its cards
+export async function getFlashcardDeck(
+  deckId
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/flashcards/${deckId}`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load flashcard deck."
+    );
+  }
+
+  return data;
+}
+
+
+// Delete a flashcard deck
+export async function deleteFlashcardDeck(
+  deckId
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/flashcards/${deckId}`,
+    {
+      method: "DELETE",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not delete flashcard deck."
+    );
+  }
+
+  return data;
+}
+
+
+// Mark one card as known/unknown
+export async function updateFlashcardStatus(
+  deckId,
+  cardId,
+  isKnown
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/flashcards/${deckId}/cards/${cardId}`,
+    {
+      method: "PATCH",
+
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+
+      body: JSON.stringify({ is_known: isKnown }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not update flashcard."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// ADMIN
+// ============================================================
+
+// Platform-wide stats (admin only)
+export async function getAdminStats() {
+  const response = await fetch(
+    `${API_BASE_URL}/admin/stats`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load platform stats."
+    );
+  }
+
+  return data;
+}
+
+
+// List of all registered users (admin only)
+export async function getAdminUsers() {
+  const response = await fetch(
+    `${API_BASE_URL}/admin/users`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load users."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// EXAM MODE
+// ============================================================
+
+// Generate a comprehensive, subject-wide practice exam
+export async function startExam(
+  subjectId,
+  numQuestions = 15
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/exam`,
+    {
+      method: "POST",
+
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+
+      body: JSON.stringify({
+        subject_id: Number(subjectId),
+        num_questions: Number(numQuestions),
+      }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not generate exam."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// PROGRESS DASHBOARD
+// ============================================================
+
+export async function getProgress() {
+  const response = await fetch(
+    `${API_BASE_URL}/progress`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load progress."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// DELETE MY ACCOUNT
+// ============================================================
+
+export async function deleteMyAccount(
+  password
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/auth/me`,
+    {
+      method: "DELETE",
+
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+
+      body: JSON.stringify({ password }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not delete your account."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
+// ADMIN: DELETE A USER
+// ============================================================
+
+export async function deleteUserAsAdmin(
+  userId
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/admin/users/${userId}`,
+    {
+      method: "DELETE",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not delete this user."
+    );
+  }
+
+  return data;
+}
+
+
+export default API_BASE_URL;

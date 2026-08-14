@@ -1,0 +1,25 @@
+# Environment variables (in case one ever lives at the repo root)
+.env
+.env.local
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor / IDE
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Logs
+*.log
+
+# Python (defensive - real backend ignores live in backend/.gitignore)
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Node (defensive - real frontend ignores live in frontend/.gitignore)
+node_modules/
+dist/
