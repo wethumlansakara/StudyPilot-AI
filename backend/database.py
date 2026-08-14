@@ -25,6 +25,31 @@ DB_PASSWORD = os.getenv("DB_PASSWORD")
 # DATABASE CONNECTION
 # ============================================================
 
+def _ensure_vector_extension():
+    """
+    Create the pgvector extension if it doesn't exist yet.
+
+    Must run over a plain connection (no register_vector) since the
+    `vector` type doesn't exist in the database's type catalog until
+    this statement has been executed at least once.
+    """
+
+    connection = psycopg.connect(
+        host=DB_HOST,
+        port=DB_PORT,
+        dbname=DB_NAME,
+        user=DB_USER,
+        password=DB_PASSWORD,
+    )
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("CREATE EXTENSION IF NOT EXISTS vector;")
+        connection.commit()
+    finally:
+        connection.close()
+
+
 def get_connection():
     """
     Create and return a PostgreSQL connection.
@@ -54,20 +79,12 @@ def init_database():
     Create StudyPilot database tables if they do not already exist.
     """
 
+    _ensure_vector_extension()
+
     connection = get_connection()
 
     try:
         with connection.cursor() as cursor:
-
-            # ------------------------------------------------
-            # Ensure pgvector extension exists
-            # ------------------------------------------------
-
-            cursor.execute(
-                """
-                CREATE EXTENSION IF NOT EXISTS vector;
-                """
-            )
 
             # ------------------------------------------------
             # USERS
