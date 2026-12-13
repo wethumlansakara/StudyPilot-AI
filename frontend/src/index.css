@@ -38,3 +38,15 @@ body {
   background-color: var(--color-page);
   color: var(--color-foreground);
 }
+
+/* Citation viewer: on desktop the page reflows into the left side
+   so the chat and the PDF sit side by side. */
+:root {
+  --citation-viewer-width: min(50vw, 760px);
+}
+
+@media (min-width: 1024px) {
+  body.citation-viewer-open {
+    padding-right: var(--citation-viewer-width);
+  }
+}

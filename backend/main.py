@@ -1,4 +1,5 @@
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 
 from fastapi import (
     FastAPI,
@@ -82,8 +83,18 @@ from database import (
     delete_user,
     save_question,
     get_saved_questions,
-    delete_saved_question
+    delete_saved_question,
+    set_document_file_path,
+    get_document_page_chunks,
+    get_subject_document_ids
 )
+
+
+# ============================================================
+# PDF FILE STORAGE
+# ============================================================
+
+import storage
 
 
 # ============================================================
@@ -653,6 +664,7 @@ def delete_my_account(
         )
 
     delete_user(user_id)
+    storage.delete_user_files(user_id)
 
     return {
         "message": "Your account has been permanently deleted."
@@ -759,6 +771,8 @@ def admin_delete_user(
                 status_code=404,
                 detail="User not found."
             )
+
+        storage.delete_user_files(user_id)
 
         return {
             "message": "User account deleted successfully",
@@ -937,6 +951,13 @@ def remove_subject(
 
     try:
 
+        # Collected first: the subject's documents are removed by
+        # ON DELETE CASCADE, so their ids are gone afterwards.
+        document_ids = get_subject_document_ids(
+            subject_id=subject_id,
+            user_id=user_id
+        )
+
         deleted = delete_subject(
             subject_id=subject_id,
             user_id=user_id
@@ -952,6 +973,10 @@ def remove_subject(
                     "have permission to delete it."
                 )
             )
+
+
+        for document_id in document_ids:
+            storage.delete_document_file(user_id, document_id)
 
 
         return {
@@ -1348,6 +1373,38 @@ async def upload_pdf(
 
 
         # ----------------------------------------------------
+        # Keep the original PDF for citation previews. Not
+        # fatal: without it, previews fall back to the
+        # extracted page text.
+        # ----------------------------------------------------
+
+        file_stored = False
+
+        try:
+            relative_path = storage.save_document_file(
+                user_id=user_id,
+                document_id=document_id,
+                pdf_bytes=pdf_bytes
+            )
+
+            set_document_file_path(
+                document_id=document_id,
+                user_id=user_id,
+                file_path=relative_path
+            )
+
+            file_stored = True
+
+        except Exception as e:
+            storage.delete_document_file(user_id, document_id)
+
+            print(
+                f"WARNING: could not store PDF for document "
+                f"{document_id}: {e}"
+            )
+
+
+        # ----------------------------------------------------
         # Current user's totals
         # ----------------------------------------------------
 
@@ -1398,6 +1455,9 @@ async def upload_pdf(
 
             "storage":
                 "PostgreSQL + pgvector",
+
+            "original_file_stored":
+                file_stored,
 
             "private_to_user":
                 True
@@ -1735,18 +1795,22 @@ from the selected scope.
             ]
         )
 
+        # One citation per document page, carrying the passage the
+        # answer was grounded in so the viewer can show it.
         sources = []
         seen_sources = set()
 
         for item in relevant_chunks:
-            source_key = (item["filename"], item["page"])
+            source_key = (item["document_id"], item["page"])
 
             if source_key not in seen_sources:
                 seen_sources.add(source_key)
                 sources.append(
                     {
+                        "document_id": item["document_id"],
                         "filename": item["filename"],
-                        "page": item["page"]
+                        "page": item["page"],
+                        "snippet": item["text"]
                     }
                 )
 
@@ -3588,6 +3652,12 @@ def remove_document(
             )
 
 
+        storage.delete_document_file(
+            user_id,
+            document_id
+        )
+
+
         return {
             "message":
                 "Document deleted successfully",
@@ -3630,6 +3700,10 @@ def clear_documents(
             user_id
         )
 
+        storage.delete_user_files(
+            user_id
+        )
+
 
         return {
             "message":
@@ -3649,3 +3723,134 @@ def clear_documents(
                 f"{str(e)}"
             )
         )
+
+# ============================================================
+# SERVE ORIGINAL PDF - PROTECTED
+# ============================================================
+
+@app.get("/documents/{document_id}/file")
+def download_document_file(
+    document_id: int,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+
+    document = get_document(
+        document_id=document_id,
+        user_id=user_id
+    )
+
+    if not document:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    path = storage.resolve_stored_path(
+        document["file_path"]
+    )
+
+    if path is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "The original PDF isn't stored for this document "
+                "(it was uploaded before files were kept). "
+                "Use the page text preview instead."
+            )
+        )
+
+    # inline: open in the browser's PDF viewer, not as a download
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=document["filename"],
+        content_disposition_type="inline",
+        headers={"Cache-Control": "private, no-store"}
+    )
+
+
+# ============================================================
+# PAGE TEXT PREVIEW - PROTECTED
+# ============================================================
+
+def merge_overlapping_chunks(
+    texts: list[str]
+) -> str:
+    """
+    Rebuild a page's text from its chunks. create_chunks overlaps
+    neighbouring chunks by ~200 characters, so plain joining would
+    repeat text; instead each chunk is appended after the longest
+    overlap with what came before.
+    """
+
+    merged = ""
+
+    for text in texts:
+
+        if not merged:
+            merged = text
+            continue
+
+        overlap = 0
+
+        # Real overlaps are ~200 chars; demanding at least 20
+        # avoids gluing on a coincidental short match.
+        for size in range(min(len(merged), len(text), 300), 19, -1):
+            if merged.endswith(text[:size]):
+                overlap = size
+                break
+
+        merged += text[overlap:] if overlap else f" {text}"
+
+    return merged
+
+
+@app.get("/documents/{document_id}/pages/{page_number}")
+def view_document_page(
+    document_id: int,
+    page_number: int,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+
+    document = get_document(
+        document_id=document_id,
+        user_id=user_id
+    )
+
+    if not document:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    if page_number < 1 or page_number > document["total_pages"]:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"Page {page_number} doesn't exist - this document "
+                f"has {document['total_pages']} page(s)."
+            )
+        )
+
+    chunks = get_document_page_chunks(
+        document_id=document_id,
+        user_id=user_id,
+        page=page_number
+    )
+
+    return {
+        "document_id": document["id"],
+        "filename": document["filename"],
+        "page": page_number,
+        "total_pages": document["total_pages"],
+        "text": merge_overlapping_chunks(
+            [chunk["text"] for chunk in chunks]
+        ),
+        "has_file": storage.resolve_stored_path(
+            document["file_path"]
+        ) is not None
+    }

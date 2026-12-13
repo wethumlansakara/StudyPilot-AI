@@ -16,9 +16,25 @@ from fastapi.testclient import TestClient
 
 import database
 import main
+import storage
 
 TEST_EMAIL_DOMAIN = "studypilot.test"
 TEST_PASSWORD = "Pytest-Pass-123"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def isolated_upload_dir(tmp_path_factory):
+    """
+    Store uploaded PDFs in a temporary folder for the whole run,
+    so tests never touch the real backend/uploads.
+    """
+
+    real_upload_dir = storage.UPLOAD_DIR
+    storage.UPLOAD_DIR = tmp_path_factory.mktemp("uploads")
+
+    yield storage.UPLOAD_DIR
+
+    storage.UPLOAD_DIR = real_upload_dir
 
 
 def _purge_test_users():

@@ -158,6 +158,15 @@ def init_database():
                 """
             )
 
+            # Original PDF on disk, relative to backend/uploads.
+            # NULL for documents uploaded before files were kept.
+            cursor.execute(
+                """
+                ALTER TABLE documents
+                ADD COLUMN IF NOT EXISTS file_path TEXT;
+                """
+            )
+
             # ------------------------------------------------
             # CHUNKS
             # ------------------------------------------------
@@ -1707,6 +1716,7 @@ def get_document(
                     subject_id,
                     filename,
                     total_pages,
+                    file_path,
                     created_at
 
                 FROM documents
@@ -3439,6 +3449,140 @@ def delete_saved_question(
     except Exception:
         connection.rollback()
         raise
+
+    finally:
+        connection.close()
+
+
+# ============================================================
+# SET DOCUMENT FILE PATH
+# ============================================================
+
+def set_document_file_path(
+    document_id,
+    user_id,
+    file_path
+):
+    """
+    Record where a document's original PDF is stored on disk.
+    """
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+
+            cursor.execute(
+                """
+                UPDATE documents
+
+                SET file_path = %s
+
+                WHERE id = %s
+                AND user_id = %s;
+                """,
+                (
+                    file_path,
+                    document_id,
+                    user_id
+                )
+            )
+
+        connection.commit()
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+# ============================================================
+# GET ONE PAGE'S CHUNKS
+# ============================================================
+
+def get_document_page_chunks(
+    document_id,
+    user_id,
+    page
+):
+    """
+    Return the chunks of one page of a user-owned document, in
+    order. Used to preview a cited page when the original PDF
+    isn't stored.
+    """
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+
+            cursor.execute(
+                """
+                SELECT
+                    c.chunk_number,
+                    c.text
+
+                FROM chunks c
+
+                JOIN documents d
+                    ON c.document_id = d.id
+
+                WHERE d.id = %s
+                AND d.user_id = %s
+                AND c.page = %s
+
+                ORDER BY c.chunk_number;
+                """,
+                (
+                    document_id,
+                    user_id,
+                    page
+                )
+            )
+
+            return cursor.fetchall()
+
+    finally:
+        connection.close()
+
+
+# ============================================================
+# LIST A SUBJECT'S DOCUMENT IDS
+# ============================================================
+
+def get_subject_document_ids(
+    subject_id,
+    user_id
+):
+    """
+    Ids of a user's documents in one subject - needed to remove
+    their stored PDFs before the subject (and, by cascade, the
+    documents) is deleted.
+    """
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+
+            cursor.execute(
+                """
+                SELECT id
+
+                FROM documents
+
+                WHERE subject_id = %s
+                AND user_id = %s;
+                """,
+                (
+                    subject_id,
+                    user_id
+                )
+            )
+
+            return [row["id"] for row in cursor.fetchall()]
 
     finally:
         connection.close()

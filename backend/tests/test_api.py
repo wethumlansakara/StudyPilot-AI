@@ -1,6 +1,7 @@
 """
 StudyPilot API tests: auth, subjects, saved questions, admin
-authorization and the weak-topic practice loop.
+authorization, the weak-topic practice loop and PDF citation
+previews.
 
 Run from backend/:  pytest
 """
@@ -8,10 +9,12 @@ Run from backend/:  pytest
 from datetime import datetime, timedelta, timezone
 
 import jwt
+import pymupdf
 
 import auth
 import database
 import main
+import storage
 
 from conftest import TEST_PASSWORD
 
@@ -566,3 +569,211 @@ def test_quiz_focus_topic_creates_targeted_practice_quiz(
 
     assert quiz["title"] == "Practice - Subnetting"
     assert quiz["questions"][0]["topic"] == "Subnetting"
+
+
+# ============================================================
+# PDF CITATION PREVIEW
+# ============================================================
+
+# Long enough (~2,000 chars) to be split into overlapping chunks
+LONG_PAGE_TEXT = " ".join(
+    f"Sentence {n:03d} explains how routers forward packets."
+    for n in range(1, 41)
+)
+
+
+def make_pdf(page_texts):
+    pdf = pymupdf.open()
+
+    for text in page_texts:
+        page = pdf.new_page()
+        page.insert_textbox(page.rect + (50, 50, -50, -50), text, fontsize=9)
+
+    data = pdf.tobytes()
+    pdf.close()
+
+    return data
+
+
+def upload_pdf(client, user, subject, filename="lecture.pdf", pages=None):
+    pdf_bytes = make_pdf(pages or ["Page one: the OSI model.", LONG_PAGE_TEXT])
+
+    response = client.post(
+        f"/upload-pdf?subject_id={subject['id']}",
+        headers=user["headers"],
+        files={"file": (filename, pdf_bytes, "application/pdf")},
+    )
+
+    assert response.status_code == 200, response.text
+
+    return response.json(), pdf_bytes
+
+
+def test_document_file_is_served_inline_to_its_owner_only(
+    client, make_user, make_subject
+):
+    owner = make_user("pdfowner")
+    intruder = make_user("pdfintruder")
+    subject = make_subject(owner, "Networks")
+
+    uploaded, pdf_bytes = upload_pdf(client, owner, subject, "Lecture_02.pdf")
+    document_id = uploaded["document_id"]
+
+    assert uploaded["original_file_stored"] is True
+
+    response = client.get(
+        f"/documents/{document_id}/file", headers=owner["headers"]
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-disposition"].startswith("inline")
+    assert "Lecture_02.pdf" in response.headers["content-disposition"]
+    assert response.content == pdf_bytes
+
+    assert client.get(
+        f"/documents/{document_id}/file", headers=intruder["headers"]
+    ).status_code == 404
+
+    assert client.get(
+        f"/documents/{document_id}/file"
+    ).status_code in UNAUTHENTICATED
+
+    assert client.get(
+        "/documents/999999999/file", headers=owner["headers"]
+    ).status_code == 404
+
+
+def test_page_preview_rebuilds_page_text_without_overlap(
+    client, make_user, make_subject
+):
+    user = make_user("pagetext")
+    other = make_user("pagetextother")
+    subject = make_subject(user, "Networks")
+
+    uploaded, pdf_bytes = upload_pdf(client, user, subject)
+    document_id = uploaded["document_id"]
+
+    # Exactly what upload extracted for page 2, before chunking
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as pdf:
+        expected = main.clean_text(pdf.load_page(1).get_text("text"))
+
+    assert len(main.create_chunks(expected)) > 1  # really overlapping
+
+    response = client.get(
+        f"/documents/{document_id}/pages/2", headers=user["headers"]
+    )
+
+    assert response.status_code == 200, response.text
+
+    body = response.json()
+
+    assert body["text"] == expected
+    assert body["page"] == 2
+    assert body["total_pages"] == 2
+    assert body["has_file"] is True
+
+    for bad_page in (0, 3):
+        assert client.get(
+            f"/documents/{document_id}/pages/{bad_page}",
+            headers=user["headers"],
+        ).status_code == 404
+
+    assert client.get(
+        f"/documents/{document_id}/pages/1", headers=other["headers"]
+    ).status_code == 404
+
+
+def test_older_document_without_stored_file_falls_back_to_text(
+    client, make_user, make_subject
+):
+    user = make_user("oldpdf")
+    subject = make_subject(user, "Networks")
+
+    uploaded, _ = upload_pdf(client, user, subject)
+    document_id = uploaded["document_id"]
+
+    # Simulate a document uploaded before PDFs were kept on disk
+    storage.delete_document_file(user["id"], document_id)
+    database.set_document_file_path(document_id, user["id"], None)
+
+    file_response = client.get(
+        f"/documents/{document_id}/file", headers=user["headers"]
+    )
+
+    assert file_response.status_code == 404
+    assert "page text preview" in file_response.json()["detail"]
+
+    page = client.get(
+        f"/documents/{document_id}/pages/1", headers=user["headers"]
+    ).json()
+
+    assert page["has_file"] is False
+    assert "OSI model" in page["text"]
+
+
+def test_stored_pdfs_are_deleted_with_their_document_subject_or_user(
+    client, make_user, make_subject
+):
+    user = make_user("pdfcleanup")
+    keep_subject = make_subject(user, "Keep")
+    drop_subject = make_subject(user, "Drop")
+
+    def stored_path(document_id):
+        return storage.UPLOAD_DIR / storage.relative_document_path(
+            user["id"], document_id
+        )
+
+    doc_a = upload_pdf(client, user, keep_subject, "a.pdf")[0]["document_id"]
+    doc_b = upload_pdf(client, user, drop_subject, "b.pdf")[0]["document_id"]
+    doc_c = upload_pdf(client, user, keep_subject, "c.pdf")[0]["document_id"]
+
+    assert all(stored_path(d).is_file() for d in (doc_a, doc_b, doc_c))
+
+    client.delete(f"/documents/{doc_a}", headers=user["headers"])
+    assert not stored_path(doc_a).exists()
+
+    client.delete(f"/subjects/{drop_subject['id']}", headers=user["headers"])
+    assert not stored_path(doc_b).exists()
+    assert stored_path(doc_c).is_file()
+
+    client.request(
+        "DELETE", "/auth/me", headers=user["headers"],
+        json={"password": TEST_PASSWORD},
+    )
+    assert not (storage.UPLOAD_DIR / str(user["id"])).exists()
+
+
+def test_ask_sources_carry_document_page_and_snippet(
+    client, make_user, make_subject, monkeypatch
+):
+    user = make_user("asksources")
+    subject = make_subject(user, "Networks")
+
+    uploaded, _ = upload_pdf(client, user, subject)
+    document_id = uploaded["document_id"]
+
+    async def fake_call_openrouter(messages, *args, **kwargs):
+        return "Routers forward packets.", "fake-model"
+
+    monkeypatch.setattr(main, "OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(main, "call_openrouter", fake_call_openrouter)
+
+    response = client.post(
+        "/ask",
+        headers=user["headers"],
+        json={"question": "How do routers forward packets?", "document_id": document_id},
+    )
+
+    assert response.status_code == 200, response.text
+
+    sources = response.json()["sources"]
+
+    assert sources
+    assert len({(s["document_id"], s["page"]) for s in sources}) == len(sources)
+
+    for source in sources:
+        assert source["document_id"] == document_id
+        assert source["filename"] == "lecture.pdf"
+        assert source["page"] in (1, 2)
+        assert source["snippet"]

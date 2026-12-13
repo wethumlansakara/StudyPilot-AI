@@ -428,6 +428,81 @@ export async function askStudyPilot(
 
 
 // ============================================================
+// CITATION PREVIEWS
+// ============================================================
+
+// Fetch a document's original PDF with the user's token and return
+// a blob: URL an <iframe> can show. The caller must revoke it with
+// URL.revokeObjectURL when done. Throws with err.status === 404 when
+// the PDF isn't stored (older uploads) - fall back to page text.
+export async function getDocumentFileUrl(
+  documentId
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/documents/${documentId}/file`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  if (!response.ok) {
+    let detail = "";
+
+    try {
+      detail = (await response.json()).detail;
+    } catch {
+      // Non-JSON error body - use the generic message
+    }
+
+    const error = new Error(
+      detail || "Could not load the PDF."
+    );
+
+    error.status = response.status;
+
+    throw error;
+  }
+
+  const blob = await response.blob();
+
+  return URL.createObjectURL(blob);
+}
+
+
+// Extracted text of one document page (works for every upload)
+export async function getDocumentPage(
+  documentId,
+  pageNumber
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/documents/${documentId}/pages/${pageNumber}`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load this page."
+    );
+  }
+
+  return data;
+}
+
+
+// ============================================================
 // AI SUMMARIES
 // ============================================================
 

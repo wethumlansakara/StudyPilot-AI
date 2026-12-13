@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FileText } from "lucide-react";
 
 import {
   askStudyPilot,
@@ -7,6 +8,7 @@ import {
 } from "../api/api";
 import MarkdownContent from "./MarkdownContent";
 import BookmarkButton from "./BookmarkButton";
+import CitationViewer from "./CitationViewer";
 
 function AiChatPanel({
   scopeType = "subject",
@@ -23,6 +25,13 @@ function AiChatPanel({
 
   const chatEndRef = useRef(null);
 
+  // Citation currently open in the side-by-side source viewer
+  const [activeCitation, setActiveCitation] = useState(null);
+
+  const closeCitation = useCallback(() => {
+    setActiveCitation(null);
+  }, []);
+
   const bookmarkSubjectId =
     subjectId ?? (scopeType === "subject" ? scopeId : null);
 
@@ -30,6 +39,7 @@ function AiChatPanel({
   // subject/all) changes, so answers never mix contexts.
   useEffect(() => {
     setChatHistory([]);
+    setActiveCitation(null);
   }, [scopeType, scopeId]);
 
   useEffect(() => {
@@ -207,14 +217,30 @@ function AiChatPanel({
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
 
                     <div className="flex flex-wrap gap-2">
-                      {entry.sources?.map((source, index) => (
-                        <span
-                          key={`${entry.id}-${index}`}
-                          className="rounded-full border border-border bg-surface-muted px-2.5 py-1 text-xs text-muted-foreground"
-                        >
-                          {source.filename} · p.{source.page}
-                        </span>
-                      ))}
+                      {entry.sources?.map((source, index) => {
+                        const isActive =
+                          activeCitation?.document_id === source.document_id &&
+                          activeCitation?.page === source.page;
+
+                        return (
+                          <button
+                            key={`${entry.id}-${index}`}
+                            type="button"
+                            onClick={() => setActiveCitation(source)}
+                            disabled={!source.document_id}
+                            aria-pressed={isActive}
+                            title={`Open ${source.filename} at page ${source.page}`}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition disabled:cursor-default ${
+                              isActive
+                                ? "border-indigo-500 bg-indigo-500/10 text-indigo-500"
+                                : "border-border bg-surface-muted text-muted-foreground hover:border-indigo-500/50 hover:text-indigo-500"
+                            }`}
+                          >
+                            <FileText size={12} />
+                            {source.filename} · p. {source.page}
+                          </button>
+                        );
+                      })}
                     </div>
 
                     <BookmarkButton
@@ -272,6 +298,14 @@ function AiChatPanel({
       >
         {asking ? "Thinking..." : "Ask StudyPilot"}
       </button>
+
+      {activeCitation && (
+        <CitationViewer
+          key={`${activeCitation.document_id}:${activeCitation.page}`}
+          citation={activeCitation}
+          onClose={closeCitation}
+        />
+      )}
 
     </section>
   );
