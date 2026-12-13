@@ -246,6 +246,8 @@ class QuizRequest(BaseModel):
     title: str | None = None
     num_mcq: int = 5
     num_written: int = 2
+    # Weak topic to drill: every question targets it
+    focus_topic: str | None = None
 
 
 class QuizAnswerItem(BaseModel):
@@ -2313,7 +2315,8 @@ async def generate_quiz_questions(
     num_mcq: int,
     num_written: int,
     exam_mode: bool = False,
-    focus_topics: list[str] | None = None
+    focus_topics: list[str] | None = None,
+    practice_topic: str | None = None
 ) -> tuple[list, str]:
     """
     Build quiz-ready material from a document/subject's chunks
@@ -2325,7 +2328,9 @@ async def generate_quiz_questions(
     In exam_mode, the prompt asks for comprehensive, varied-
     difficulty coverage of the whole subject. If focus_topics is
     given (topics the student has previously scored low on), the
-    LLM is asked to weight extra questions toward them.
+    LLM is asked to weight extra questions toward them. If
+    practice_topic is given, every question targets that one
+    topic instead (a targeted drill of a weak area).
     """
 
     total_length = sum(
@@ -2369,6 +2374,18 @@ covering the material broadly.
         else ""
     )
 
+    practice_instructions = (
+        f"""
+This is a targeted PRACTICE drill. The student is weak on the
+topic "{practice_topic}". Every question must test this topic
+(or concepts directly tied to it) using only the material above,
+and every question's "topic" field must be exactly
+"{practice_topic}" so their progress on it can be tracked.
+"""
+        if practice_topic
+        else ""
+    )
+
     user_prompt = f"""
 LECTURE MATERIAL:
 
@@ -2376,6 +2393,7 @@ LECTURE MATERIAL:
 
 {exam_instructions}
 {focus_instructions}
+{practice_instructions}
 
 Generate exactly {num_mcq} multiple-choice questions and
 {num_written} written questions from this material, following
@@ -2514,15 +2532,22 @@ async def create_quiz_endpoint(
             )
         )
 
+    focus_topic = (request.focus_topic or "").strip()[:200] or None
+
     questions, model_used = await generate_quiz_questions(
         chunks,
         num_mcq,
-        num_written
+        num_written,
+        practice_topic=focus_topic
     )
 
     title = (
         (request.title or "").strip()
-        or f"Quiz - {source_label}"
+        or (
+            f"Practice - {focus_topic}"
+            if focus_topic
+            else f"Quiz - {source_label}"
+        )
     )
 
     quiz = create_quiz(

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { Target } from "lucide-react";
 
-import { getProgress } from "../api/api";
+import { generateQuiz, getProgress } from "../api/api";
 import Navbar from "../components/Navbar";
 import Footer from "../components/Footer";
 import StatCard from "../components/StatCard";
@@ -18,6 +19,11 @@ function Progress() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  // `${subject_id}:${topic}` of the topic whose practice quiz is
+  // being generated; only one at a time.
+  const [practicingKey, setPracticingKey] = useState(null);
+  const [practiceError, setPracticeError] = useState("");
 
   useEffect(() => {
     async function loadProgress() {
@@ -39,6 +45,37 @@ function Progress() {
 
     loadProgress();
   }, []);
+
+  // Generate a 5-question MCQ drill on one weak topic and jump
+  // straight into it. MCQs are auto-graded, so the result feeds
+  // back into this page's weak-area accuracy.
+  async function handlePracticeTopic(topic) {
+    const key = `${topic.subject_id}:${topic.topic}`;
+
+    try {
+      setPracticingKey(key);
+      setPracticeError("");
+
+      const result = await generateQuiz(
+        topic.subject_id,
+        null,
+        5,
+        0,
+        null,
+        topic.topic
+      );
+
+      navigate(
+        `/subjects/${topic.subject_id}/quizzes/${result.quiz.id}`
+      );
+    } catch (err) {
+      setPracticeError(
+        err.message ||
+          "Could not create a practice quiz for this topic."
+      );
+      setPracticingKey(null);
+    }
+  }
 
   function formatDate(value) {
     if (!value) {
@@ -108,37 +145,62 @@ function Progress() {
                 </h3>
 
                 <p className="mt-2 text-sm text-muted-foreground">
-                  Topics with the lowest accuracy across your graded quiz answers.
+                  Topics with the lowest accuracy across your graded quiz answers. Practise one to drill it with a quick 5-question quiz.
                 </p>
+
+                {practiceError && (
+                  <div className="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+                    {practiceError}
+                  </div>
+                )}
 
                 {data.weak_topics.length === 0 ? (
                   <div className="mt-6 rounded-xl border border-border bg-surface-muted/50 px-5 py-8 text-center text-sm text-muted-foreground">
                     Take some quizzes to see your weak areas here.
                   </div>
                 ) : (
-                  <div className="mt-6 space-y-4">
-                    {data.weak_topics.map((topic) => (
-                      <div key={topic.topic}>
+                  <div className="mt-6 space-y-5">
+                    {data.weak_topics.map((topic) => {
+                      const key = `${topic.subject_id}:${topic.topic}`;
+                      const isPracticing = practicingKey === key;
 
-                        <div className="flex items-center justify-between text-sm">
-                          <span className="font-medium text-foreground">
-                            {topic.topic}
-                          </span>
+                      return (
+                        <div key={key}>
 
-                          <span className="text-foreground-soft">
-                            {topic.accuracy_percent}% ({topic.total_correct}/{topic.total_answered})
-                          </span>
+                          <div className="flex items-start justify-between gap-3 text-sm">
+
+                            <div className="min-w-0">
+                              <p className="font-medium text-foreground">
+                                {topic.topic}
+                              </p>
+
+                              <p className="mt-0.5 text-xs text-muted-foreground">
+                                {topic.subject_name} · {topic.accuracy_percent}% ({topic.total_correct}/{topic.total_answered})
+                              </p>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handlePracticeTopic(topic)}
+                              disabled={practicingKey !== null}
+                              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-500 transition hover:bg-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <Target size={14} />
+                              {isPracticing ? "Generating..." : "Practice Topic"}
+                            </button>
+
+                          </div>
+
+                          <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-muted">
+                            <div
+                              className={`h-full rounded-full ${accuracyColor(topic.accuracy_percent)}`}
+                              style={{ width: `${topic.accuracy_percent}%` }}
+                            />
+                          </div>
+
                         </div>
-
-                        <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-muted">
-                          <div
-                            className={`h-full rounded-full ${accuracyColor(topic.accuracy_percent)}`}
-                            style={{ width: `${topic.accuracy_percent}%` }}
-                          />
-                        </div>
-
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 

@@ -3088,6 +3088,9 @@ def get_weak_topics(
     accuracy on, based on graded quiz attempt answers. Written
     (ungraded) answers are excluded since they have no
     is_correct value.
+
+    Topics are grouped per subject, so each row says which
+    subject's material to practise it from.
     """
 
     connection = get_connection()
@@ -3095,6 +3098,8 @@ def get_weak_topics(
     query = """
         SELECT
             qq.topic,
+            qz.subject_id,
+            s.name AS subject_name,
 
             COUNT(*) AS total_answered,
             COUNT(*) FILTER (WHERE qaa.is_correct) AS total_correct,
@@ -3113,6 +3118,12 @@ def get_weak_topics(
         JOIN quiz_questions qq
             ON qq.id = qaa.question_id
 
+        JOIN quizzes qz
+            ON qz.id = qa.quiz_id
+
+        JOIN subjects s
+            ON s.id = qz.subject_id
+
         WHERE qa.user_id = %s
         AND qaa.is_correct IS NOT NULL
         AND qq.topic IS NOT NULL
@@ -3121,15 +3132,11 @@ def get_weak_topics(
     params = [user_id]
 
     if subject_id is not None:
-        query += """
-        AND qa.quiz_id IN (
-            SELECT id FROM quizzes WHERE subject_id = %s
-        )
-        """
+        query += " AND qz.subject_id = %s"
         params.append(subject_id)
 
     query += """
-        GROUP BY qq.topic
+        GROUP BY qq.topic, qz.subject_id, s.name
         ORDER BY accuracy_percent ASC, total_answered DESC
         LIMIT %s;
     """

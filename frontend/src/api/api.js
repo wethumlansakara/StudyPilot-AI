@@ -388,46 +388,6 @@ export async function deleteDocument(
 
 
 // ============================================================
-// SEMANTIC SEARCH
-// ============================================================
-
-export async function searchSubject(
-  question,
-  subjectId,
-  topK = 3
-) {
-  const response = await fetch(
-    `${API_BASE_URL}/search`,
-    {
-      method: "POST",
-
-      headers: {
-        "Content-Type": "application/json",
-        ...getAuthHeaders(),
-      },
-
-      body: JSON.stringify({
-        question,
-        subject_id: Number(subjectId),
-        top_k: topK,
-      }),
-    }
-  );
-
-  const data = await response.json();
-
-  if (!response.ok) {
-    throw new Error(
-      data.detail ||
-        "Could not search study materials."
-    );
-  }
-
-  return data;
-}
-
-
-// ============================================================
 // ASK STUDYPILOT AI
 // ============================================================
 
@@ -584,13 +544,15 @@ export async function deleteSummary(
 // QUIZZES
 // ============================================================
 
-// Generate a new quiz (per document, or subject-wide if documentId is null)
+// Generate a new quiz (per document, or subject-wide if documentId is null).
+// focusTopic turns it into a targeted drill of one weak topic.
 export async function generateQuiz(
   subjectId,
   documentId,
   numMcq = 5,
   numWritten = 2,
-  title = null
+  title = null,
+  focusTopic = null
 ) {
   const response = await fetch(
     `${API_BASE_URL}/quizzes`,
@@ -611,6 +573,7 @@ export async function generateQuiz(
         num_mcq: Number(numMcq),
         num_written: Number(numWritten),
         title,
+        focus_topic: focusTopic,
       }),
     }
   );

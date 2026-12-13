@@ -97,48 +97,64 @@ function SubjectWorkspace() {
     return new Date(value).toLocaleString();
   }
 
-  async function loadWorkspace() {
-    try {
-      setError("");
-
-      const [subjectData, documentsData, summariesData, quizzesData, decksData] =
-        await Promise.all([
-          getSubject(subjectId),
-          getDocuments(),
-          getSummaries(subjectId),
-          getQuizzes(subjectId),
-          getFlashcardDecks(subjectId),
-        ]);
-
-      setSubject(subjectData.subject);
-
-      setDocuments(
-        documentsData.documents || []
-      );
-
-      setSummaries(
-        summariesData.summaries || []
-      );
-
-      setQuizzes(
-        quizzesData.quizzes || []
-      );
-
-      setFlashcardDecks(
-        decksData.decks || []
-      );
-    } catch (err) {
-      setError(
-        err.message ||
-          "Could not load subject workspace."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }
-
   useEffect(() => {
+    // Ignore responses that arrive after the user has already
+    // switched to a different subject.
+    let cancelled = false;
+
+    async function loadWorkspace() {
+      try {
+        setError("");
+
+        const [subjectData, documentsData, summariesData, quizzesData, decksData] =
+          await Promise.all([
+            getSubject(subjectId),
+            getDocuments(),
+            getSummaries(subjectId),
+            getQuizzes(subjectId),
+            getFlashcardDecks(subjectId),
+          ]);
+
+        if (cancelled) {
+          return;
+        }
+
+        setSubject(subjectData.subject);
+
+        setDocuments(
+          documentsData.documents || []
+        );
+
+        setSummaries(
+          summariesData.summaries || []
+        );
+
+        setQuizzes(
+          quizzesData.quizzes || []
+        );
+
+        setFlashcardDecks(
+          decksData.decks || []
+        );
+      } catch (err) {
+        if (!cancelled) {
+          setError(
+            err.message ||
+              "Could not load subject workspace."
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
     loadWorkspace();
+
+    return () => {
+      cancelled = true;
+    };
   }, [subjectId]);
 
   function handleFileChange(event) {
