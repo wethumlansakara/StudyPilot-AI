@@ -9,6 +9,7 @@ from fastapi import (
 )
 
 from pydantic import BaseModel
+from typing import Literal
 from sentence_transformers import SentenceTransformer
 from dotenv import load_dotenv
 
@@ -78,7 +79,10 @@ from database import (
     get_subject_score_breakdown,
     get_weak_topics,
     get_user_password_hash,
-    delete_user
+    delete_user,
+    save_question,
+    get_saved_questions,
+    delete_saved_question
 )
 
 
@@ -267,6 +271,19 @@ class FlashcardStatusRequest(BaseModel):
 class ExamRequest(BaseModel):
     subject_id: int
     num_questions: int = 15
+
+
+class SavedQuestionCitation(BaseModel):
+    filename: str
+    page: int
+
+
+class SavedQuestionRequest(BaseModel):
+    subject_id: int | None = None
+    source_type: Literal["ai_chat", "quiz"] = "ai_chat"
+    question: str
+    answer: str
+    citations: list[SavedQuestionCitation] | None = None
 
 
 # ============================================================
@@ -3328,6 +3345,145 @@ def view_progress(
         raise HTTPException(
             status_code=500,
             detail=f"Could not load progress: {str(e)}"
+        )
+
+
+# ============================================================
+# SAVE A QUESTION (BOOKMARK) - PROTECTED
+# ============================================================
+
+@app.post("/saved-questions")
+def add_saved_question(
+    request: SavedQuestionRequest,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+
+    question = request.question.strip()
+    answer = request.answer.strip()
+
+    if not question or not answer:
+        raise HTTPException(
+            status_code=400,
+            detail="Both a question and an answer are required."
+        )
+
+    # Without this check a user could link someone else's
+    # subject and read its name back through the list endpoint.
+    if request.subject_id is not None:
+
+        subject = get_subject(
+            subject_id=request.subject_id,
+            user_id=user_id
+        )
+
+        if not subject:
+            raise HTTPException(
+                status_code=404,
+                detail="Subject not found or does not belong to you."
+            )
+
+    try:
+
+        saved_question, created = save_question(
+            user_id=user_id,
+            subject_id=request.subject_id,
+            source_type=request.source_type,
+            question=question,
+            answer=answer,
+            citations=(
+                [citation.model_dump() for citation in request.citations]
+                if request.citations
+                else None
+            )
+        )
+
+        return {
+            "message": (
+                "Question saved successfully"
+                if created
+                else "Question was already saved - bookmark updated"
+            ),
+            "already_saved": not created,
+            "saved_question": saved_question
+        }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not save question: {str(e)}"
+        )
+
+
+# ============================================================
+# LIST SAVED QUESTIONS - PROTECTED
+# ============================================================
+
+@app.get("/saved-questions")
+def list_saved_questions(
+    subject_id: int | None = None,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+
+    try:
+
+        saved_questions = get_saved_questions(
+            user_id=user_id,
+            subject_id=subject_id
+        )
+
+        return {
+            "total_saved_questions": len(saved_questions),
+            "saved_questions": saved_questions
+        }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not retrieve saved questions: {str(e)}"
+        )
+
+
+# ============================================================
+# DELETE SAVED QUESTION - PROTECTED
+# ============================================================
+
+@app.delete("/saved-questions/{item_id}")
+def remove_saved_question(
+    item_id: int,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+
+    try:
+
+        deleted = delete_saved_question(
+            item_id=item_id,
+            user_id=user_id
+        )
+
+        if not deleted:
+            raise HTTPException(
+                status_code=404,
+                detail="Saved question not found."
+            )
+
+        return {
+            "message": "Saved question removed successfully",
+            "saved_question_id": item_id
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not remove saved question: {str(e)}"
         )
 
 

@@ -1,19 +1,30 @@
 import { useEffect, useRef, useState } from "react";
 
-import { askStudyPilot } from "../api/api";
+import {
+  askStudyPilot,
+  deleteSavedQuestion,
+  saveQuestion,
+} from "../api/api";
 import MarkdownContent from "./MarkdownContent";
+import BookmarkButton from "./BookmarkButton";
 
 function AiChatPanel({
   scopeType = "subject",
   scopeId = null,
   contextLabel = "",
   hasMaterial,
+  // Subject to file bookmarks under. Defaults to the scope itself
+  // when chatting about a whole subject.
+  subjectId = null,
 }) {
   const [chatHistory, setChatHistory] = useState([]);
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
 
   const chatEndRef = useRef(null);
+
+  const bookmarkSubjectId =
+    subjectId ?? (scopeType === "subject" ? scopeId : null);
 
   // Start a fresh conversation whenever the scope (document/
   // subject/all) changes, so answers never mix contexts.
@@ -69,6 +80,50 @@ function AiChatPanel({
       ]);
     } finally {
       setAsking(false);
+    }
+  }
+
+  function updateEntry(entryId, changes) {
+    setChatHistory((current) =>
+      current.map((entry) =>
+        entry.id === entryId ? { ...entry, ...changes } : entry
+      )
+    );
+  }
+
+  async function handleToggleSave(entry) {
+    if (entry.saving) {
+      return;
+    }
+
+    updateEntry(entry.id, { saving: true, saveError: "" });
+
+    try {
+      if (entry.savedId) {
+        await deleteSavedQuestion(entry.savedId);
+
+        updateEntry(entry.id, { savedId: null });
+      } else {
+        const result = await saveQuestion({
+          question: entry.question,
+          answer: entry.answer,
+          sourceType: "ai_chat",
+          subjectId: bookmarkSubjectId,
+          citations: entry.sources,
+        });
+
+        updateEntry(entry.id, {
+          savedId: result.saved_question.id,
+        });
+      }
+    } catch (err) {
+      updateEntry(entry.id, {
+        saveError:
+          err.message ||
+          "Could not update this bookmark.",
+      });
+    } finally {
+      updateEntry(entry.id, { saving: false });
     }
   }
 
@@ -149,9 +204,10 @@ function AiChatPanel({
 
                   <MarkdownContent content={entry.answer} />
 
-                  {entry.sources?.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {entry.sources.map((source, index) => (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+
+                    <div className="flex flex-wrap gap-2">
+                      {entry.sources?.map((source, index) => (
                         <span
                           key={`${entry.id}-${index}`}
                           className="rounded-full border border-border bg-surface-muted px-2.5 py-1 text-xs text-muted-foreground"
@@ -160,6 +216,19 @@ function AiChatPanel({
                         </span>
                       ))}
                     </div>
+
+                    <BookmarkButton
+                      saved={!!entry.savedId}
+                      busy={entry.saving}
+                      onToggle={() => handleToggleSave(entry)}
+                    />
+
+                  </div>
+
+                  {entry.saveError && (
+                    <p className="mt-2 text-xs text-red-400">
+                      {entry.saveError}
+                    </p>
                   )}
 
                 </div>

@@ -525,6 +525,55 @@ def init_database():
                 """
             )
 
+            # ------------------------------------------------
+            # SAVED QUESTIONS (BOOKMARKS)
+            # ------------------------------------------------
+            # subject_id is SET NULL (not CASCADE) so deleting a
+            # subject keeps the student's bookmarks.
+            # ------------------------------------------------
+
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS saved_questions (
+                    id SERIAL PRIMARY KEY,
+
+                    user_id INTEGER NOT NULL
+                        REFERENCES users(id)
+                        ON DELETE CASCADE,
+
+                    subject_id INTEGER
+                        REFERENCES subjects(id)
+                        ON DELETE SET NULL,
+
+                    source_type VARCHAR(20) NOT NULL DEFAULT 'ai_chat'
+                        CHECK (source_type IN ('ai_chat', 'quiz')),
+
+                    question TEXT NOT NULL,
+                    answer TEXT NOT NULL,
+                    citations JSONB,
+
+                    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
+
+            # One bookmark per user + question. Hashed so long
+            # questions don't blow the btree index size limit.
+            cursor.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS
+                    idx_saved_questions_user_question
+                ON saved_questions(user_id, md5(question));
+                """
+            )
+
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_saved_questions_subject_id
+                ON saved_questions(subject_id);
+                """
+            )
+
         connection.commit()
 
     except Exception:
@@ -3150,8 +3199,8 @@ def delete_user(
 ):
     """
     Permanently delete a user account. All of their subjects,
-    documents, summaries, quizzes and flashcards are removed
-    automatically through ON DELETE CASCADE.
+    documents, summaries, quizzes, flashcards and saved questions
+    are removed automatically through ON DELETE CASCADE.
     """
 
     connection = get_connection()
@@ -3169,6 +3218,208 @@ def delete_user(
                 """,
                 (
                     user_id,
+                )
+            )
+
+            deleted = cursor.fetchone()
+
+        connection.commit()
+
+        return deleted is not None
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+# ============================================================
+# SAVE A QUESTION (BOOKMARK)
+# ============================================================
+
+def save_question(
+    user_id,
+    subject_id,
+    source_type,
+    question,
+    answer,
+    citations=None
+):
+    """
+    Bookmark a question/answer for the logged-in user.
+
+    Saving the same question again doesn't create a duplicate -
+    it refreshes the existing bookmark's answer, citations and
+    subject instead. Returns (saved_question, created).
+    """
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+
+            cursor.execute(
+                """
+                INSERT INTO saved_questions (
+                    user_id,
+                    subject_id,
+                    source_type,
+                    question,
+                    answer,
+                    citations
+                )
+
+                VALUES (%s, %s, %s, %s, %s, %s)
+
+                ON CONFLICT (user_id, md5(question))
+                DO UPDATE SET
+                    subject_id = EXCLUDED.subject_id,
+                    source_type = EXCLUDED.source_type,
+                    answer = EXCLUDED.answer,
+                    citations = EXCLUDED.citations
+
+                RETURNING
+                    id,
+                    (xmax = 0) AS created;
+                """,
+                (
+                    user_id,
+                    subject_id,
+                    source_type,
+                    question,
+                    answer,
+                    Json(citations) if citations is not None else None
+                )
+            )
+
+            row = cursor.fetchone()
+
+            cursor.execute(
+                """
+                SELECT
+                    sq.id,
+                    sq.user_id,
+                    sq.subject_id,
+                    s.name AS subject_name,
+                    sq.source_type,
+                    sq.question,
+                    sq.answer,
+                    sq.citations,
+                    sq.created_at
+
+                FROM saved_questions sq
+
+                LEFT JOIN subjects s
+                    ON s.id = sq.subject_id
+
+                WHERE sq.id = %s;
+                """,
+                (
+                    row["id"],
+                )
+            )
+
+            saved_question = cursor.fetchone()
+
+        connection.commit()
+
+        return saved_question, row["created"]
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+# ============================================================
+# LIST SAVED QUESTIONS
+# ============================================================
+
+def get_saved_questions(
+    user_id,
+    subject_id=None
+):
+    """
+    Return the logged-in user's bookmarks, newest first,
+    optionally filtered by subject.
+    """
+
+    connection = get_connection()
+
+    query = """
+        SELECT
+            sq.id,
+            sq.user_id,
+            sq.subject_id,
+            s.name AS subject_name,
+            sq.source_type,
+            sq.question,
+            sq.answer,
+            sq.citations,
+            sq.created_at
+
+        FROM saved_questions sq
+
+        LEFT JOIN subjects s
+            ON s.id = sq.subject_id
+
+        WHERE sq.user_id = %s
+    """
+
+    params = [user_id]
+
+    if subject_id is not None:
+        query += " AND sq.subject_id = %s"
+        params.append(subject_id)
+
+    query += " ORDER BY sq.created_at DESC, sq.id DESC;"
+
+    try:
+        with connection.cursor() as cursor:
+
+            cursor.execute(
+                query,
+                tuple(params)
+            )
+
+            return cursor.fetchall()
+
+    finally:
+        connection.close()
+
+
+# ============================================================
+# DELETE SAVED QUESTION
+# ============================================================
+
+def delete_saved_question(
+    item_id,
+    user_id
+):
+    """
+    Delete a bookmark only if it belongs to the logged-in user.
+    """
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+
+            cursor.execute(
+                """
+                DELETE FROM saved_questions
+
+                WHERE id = %s
+                AND user_id = %s
+
+                RETURNING id;
+                """,
+                (
+                    item_id,
+                    user_id
                 )
             )
 

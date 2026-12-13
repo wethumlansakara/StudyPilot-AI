@@ -21,6 +21,7 @@ import AiAssistant from "./pages/AiAssistant";
 import About from "./pages/About";
 import Contact from "./pages/Contact";
 import Profile from "./pages/Profile";
+import SavedQuestions from "./pages/SavedQuestions";
 
 function ProtectedRoute({ children }) {
   const token = localStorage.getItem("access_token");
@@ -169,6 +170,15 @@ function App() {
             element={
               <ProtectedRoute>
                 <Progress />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/saved-questions"
+            element={
+              <ProtectedRoute>
+                <SavedQuestions />
               </ProtectedRoute>
             }
           />

@@ -177,6 +177,13 @@ function AiAssistant() {
 
   const hasDocuments = documents.length > 0;
 
+  // Bookmarks from a single-document chat are filed under that
+  // document's subject; "All Materials" chats have no subject.
+  const scopeSubjectId =
+    scope?.type === "document"
+      ? documents.find((doc) => doc.id === scope.id)?.subject_id ?? null
+      : null;
+
   return (
     <div className="min-h-screen bg-page text-foreground">
       <Navbar />
@@ -322,6 +329,7 @@ function AiAssistant() {
                 scopeId={scope.id}
                 contextLabel={scope.label}
                 hasMaterial={true}
+                subjectId={scopeSubjectId}
               />
             ) : (
               <div className="rounded-2xl border border-dashed border-border bg-surface/50 px-6 py-14 text-center text-foreground-soft">

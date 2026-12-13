@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   BarChart3,
+  Bookmark,
   Bot,
   BookOpen,
   FileText,
@@ -23,6 +24,7 @@ const NAV_ITEMS = [
   { label: "Materials", path: "/materials", icon: FileText },
   { label: "AI Assistant", path: "/ai-assistant", icon: Bot },
   { label: "Progress", path: "/progress", icon: BarChart3 },
+  { label: "Saved", path: "/saved-questions", icon: Bookmark },
 ];
 
 function Navbar() {

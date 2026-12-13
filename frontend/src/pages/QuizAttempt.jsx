@@ -1,9 +1,38 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
-import { getQuiz, submitQuizAttempt } from "../api/api";
+import {
+  deleteSavedQuestion,
+  getQuiz,
+  getSavedQuestions,
+  saveQuestion,
+  submitQuizAttempt,
+} from "../api/api";
 import Navbar from "../components/Navbar";
 import MarkdownContent from "../components/MarkdownContent";
+import BookmarkButton from "../components/BookmarkButton";
+
+// Markdown answer stored with a bookmarked quiz question, so it
+// still makes sense on its own in Saved Questions.
+function buildSavedAnswer(question, breakdown) {
+  const parts = [];
+
+  if (question.type === "mcq") {
+    if (question.options?.length) {
+      parts.push(`**Options:** ${question.options.join(" · ")}`);
+    }
+
+    parts.push(`**Correct answer:** ${breakdown.correct_answer}`);
+  } else {
+    parts.push(`**Model answer:** ${breakdown.correct_answer}`);
+  }
+
+  if (breakdown.explanation) {
+    parts.push(`**Explanation:** ${breakdown.explanation}`);
+  }
+
+  return parts.join("\n\n");
+}
 
 function QuizAttempt() {
   const navigate = useNavigate();
@@ -16,6 +45,12 @@ function QuizAttempt() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+
+  // question text -> saved question id, so bookmarks made in an
+  // earlier attempt show as already saved.
+  const [savedIds, setSavedIds] = useState({});
+  const [savingQuestionId, setSavingQuestionId] = useState(null);
+  const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
     async function loadQuiz() {
@@ -37,6 +72,22 @@ function QuizAttempt() {
 
     loadQuiz();
   }, [quizId]);
+
+  useEffect(() => {
+    // Non-critical: if this fails the quiz still works, every
+    // question just starts out unsaved.
+    getSavedQuestions(subjectId)
+      .then((data) => {
+        const map = {};
+
+        for (const item of data.saved_questions || []) {
+          map[item.question] = item.id;
+        }
+
+        setSavedIds(map);
+      })
+      .catch(() => {});
+  }, [subjectId]);
 
   function setAnswer(questionId, value) {
     setAnswers((current) => ({
@@ -79,6 +130,49 @@ function QuizAttempt() {
     return result?.breakdown?.find(
       (item) => item.question_id === questionId
     );
+  }
+
+  async function handleToggleSave(question, breakdown) {
+    if (savingQuestionId !== null) {
+      return;
+    }
+
+    const questionText = question.question.trim();
+    const existingId = savedIds[questionText];
+
+    try {
+      setSavingQuestionId(question.id);
+      setSaveError("");
+
+      if (existingId) {
+        await deleteSavedQuestion(existingId);
+
+        setSavedIds((current) => {
+          const next = { ...current };
+          delete next[questionText];
+          return next;
+        });
+      } else {
+        const data = await saveQuestion({
+          question: questionText,
+          answer: buildSavedAnswer(question, breakdown),
+          sourceType: "quiz",
+          subjectId,
+        });
+
+        setSavedIds((current) => ({
+          ...current,
+          [questionText]: data.saved_question.id,
+        }));
+      }
+    } catch (err) {
+      setSaveError(
+        err.message ||
+          "Could not update this bookmark."
+      );
+    } finally {
+      setSavingQuestionId(null);
+    }
   }
 
   return (
@@ -132,6 +226,16 @@ function QuizAttempt() {
                   </p>
                 )}
 
+                <p className="mt-1 text-sm text-indigo-500/80">
+                  Tip: save tricky questions to review them later in Saved Questions.
+                </p>
+
+              </div>
+            )}
+
+            {saveError && (
+              <div className="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
+                {saveError}
               </div>
             )}
 
@@ -160,9 +264,23 @@ function QuizAttempt() {
                         )}
                       </div>
 
-                      <span className="shrink-0 rounded-full bg-surface-muted px-2.5 py-0.5 text-xs uppercase tracking-wide text-muted-foreground">
-                        {question.type}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+
+                        {breakdown && (
+                          <BookmarkButton
+                            saved={!!savedIds[question.question.trim()]}
+                            busy={savingQuestionId === question.id}
+                            onToggle={() =>
+                              handleToggleSave(question, breakdown)
+                            }
+                          />
+                        )}
+
+                        <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-xs uppercase tracking-wide text-muted-foreground">
+                          {question.type}
+                        </span>
+
+                      </div>
 
                     </div>
 

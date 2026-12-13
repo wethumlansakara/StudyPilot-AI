@@ -1148,4 +1148,117 @@ export async function deleteUserAsAdmin(
 }
 
 
+// ============================================================
+// SAVED QUESTIONS (BOOKMARKS)
+// ============================================================
+
+// Bookmark a question/answer. Saving the same question again
+// refreshes the existing bookmark instead of duplicating it.
+export async function saveQuestion({
+  question,
+  answer,
+  sourceType = "ai_chat",
+  subjectId = null,
+  citations = null,
+}) {
+  const response = await fetch(
+    `${API_BASE_URL}/saved-questions`,
+    {
+      method: "POST",
+
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+
+      body: JSON.stringify({
+        question,
+        answer,
+        source_type: sourceType,
+        subject_id:
+          subjectId === null || subjectId === undefined || subjectId === ""
+            ? null
+            : Number(subjectId),
+        citations: citations?.length ? citations : null,
+      }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not save this question."
+    );
+  }
+
+  return data;
+}
+
+
+// List saved questions (optionally only one subject's)
+export async function getSavedQuestions(
+  subjectId = null
+) {
+  const params = new URLSearchParams();
+
+  if (subjectId !== undefined && subjectId !== null) {
+    params.set("subject_id", subjectId);
+  }
+
+  const query = params.toString();
+
+  const response = await fetch(
+    `${API_BASE_URL}/saved-questions${query ? `?${query}` : ""}`,
+    {
+      method: "GET",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not load saved questions."
+    );
+  }
+
+  return data;
+}
+
+
+// Remove a bookmark
+export async function deleteSavedQuestion(
+  itemId
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/saved-questions/${itemId}`,
+    {
+      method: "DELETE",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not remove saved question."
+    );
+  }
+
+  return data;
+}
+
+
 export default API_BASE_URL;
