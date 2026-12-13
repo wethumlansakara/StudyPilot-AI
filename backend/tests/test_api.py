@@ -777,3 +777,131 @@ def test_ask_sources_carry_document_page_and_snippet(
         assert source["filename"] == "lecture.pdf"
         assert source["page"] in (1, 2)
         assert source["snippet"]
+
+
+# ============================================================
+# LLM ROUTING, JSON PARSING AND EMBEDDINGS
+# ============================================================
+
+import asyncio
+
+import httpx
+import numpy as np
+import pytest
+from fastapi import HTTPException
+
+PRIMARY = "primary/model:free"
+FALLBACK = "fallback/router"
+
+
+@pytest.fixture
+def fake_models(monkeypatch):
+    """
+    Route call_openrouter through a scripted request_completion:
+    `script[model]` is either an answer string or an exception.
+    Returns the list of models that were actually called.
+    """
+
+    calls = []
+    script = {}
+
+    async def fake_request_completion(client, model, messages):
+        calls.append(model)
+        outcome = script[model]
+
+        if isinstance(outcome, Exception):
+            raise outcome
+
+        return outcome, model
+
+    monkeypatch.setattr(main, "OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(main, "OPENROUTER_MODEL", PRIMARY)
+    monkeypatch.setattr(main, "OPENROUTER_FALLBACK_MODEL", FALLBACK)
+    monkeypatch.setattr(main, "request_completion", fake_request_completion)
+
+    return script, calls
+
+
+def run_llm():
+    return asyncio.run(main.call_openrouter([{"role": "user", "content": "hi"}]))
+
+
+@pytest.mark.parametrize("status", [404, 429, 502, 503])
+def test_llm_falls_back_when_primary_is_unavailable(fake_models, status):
+    script, calls = fake_models
+    script[PRIMARY] = main.OpenRouterError(status, "busy")
+    script[FALLBACK] = "fallback answer"
+
+    assert run_llm() == ("fallback answer", FALLBACK)
+    assert calls == [PRIMARY, FALLBACK]
+
+
+def test_llm_falls_back_on_timeout(fake_models):
+    script, calls = fake_models
+    script[PRIMARY] = httpx.ReadTimeout("slow")
+    script[FALLBACK] = "fallback answer"
+
+    assert run_llm() == ("fallback answer", FALLBACK)
+
+
+def test_llm_uses_primary_when_it_works(fake_models):
+    script, calls = fake_models
+    script[PRIMARY] = "primary answer"
+
+    assert run_llm() == ("primary answer", PRIMARY)
+    assert calls == [PRIMARY]
+
+
+def test_llm_does_not_fall_back_on_non_retryable_errors(fake_models):
+    script, calls = fake_models
+    script[PRIMARY] = main.OpenRouterError(401, "bad key")
+
+    with pytest.raises(HTTPException) as error:
+        run_llm()
+
+    assert error.value.status_code == 401
+    assert calls == [PRIMARY]
+
+
+def test_llm_reports_fallback_error_when_both_fail(fake_models):
+    script, calls = fake_models
+    script[PRIMARY] = main.OpenRouterError(429, "rate limited")
+    script[FALLBACK] = main.OpenRouterError(503, "overloaded")
+
+    with pytest.raises(HTTPException) as error:
+        run_llm()
+
+    assert error.value.status_code == 503
+    assert FALLBACK in error.value.detail
+
+
+def test_quiz_parser_accepts_fenced_and_wrapped_json():
+    question = {
+        "type": "mcq", "topic": "TCP", "question": "Q?",
+        "options": ["a", "b", "c", "d"], "correct_answer": "a",
+        "explanation": "e",
+    }
+
+    import json as json_module
+
+    fenced = f"```json\n{json_module.dumps([question])}\n```"
+    wrapped = json_module.dumps({"questions": [question]})
+    with_preamble = f"Here is your quiz:\n{json_module.dumps([question])}"
+
+    for raw in (fenced, wrapped, with_preamble):
+        parsed = main.parse_quiz_questions(raw)
+
+        assert len(parsed) == 1, raw
+        assert parsed[0]["question"] == "Q?"
+
+
+def test_embeddings_are_384_dim_unit_vectors():
+    vectors = main.embed_texts(["routers forward packets", "photosynthesis in plants"])
+
+    assert vectors.shape == (2, 384)
+    assert np.allclose(np.linalg.norm(vectors, axis=1), 1.0, atol=1e-5)
+
+    query = main.embed_text("how do routers forward packets?")
+
+    # Related text scores clearly higher than unrelated text
+    assert float(query @ vectors[0]) > float(query @ vectors[1]) + 0.2

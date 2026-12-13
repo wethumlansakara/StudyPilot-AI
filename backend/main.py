@@ -11,7 +11,7 @@ from fastapi import (
 
 from pydantic import BaseModel
 from typing import Literal
-from sentence_transformers import SentenceTransformer
+from pathlib import Path
 from dotenv import load_dotenv
 
 import pymupdf
@@ -20,6 +20,13 @@ import json
 import re
 import os
 import httpx
+import numpy as np
+
+# Windows without Developer Mode can't symlink in the model cache;
+# huggingface_hub copies instead and warns once - silence that.
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+
+from fastembed import TextEmbedding
 
 
 # ============================================================
@@ -123,10 +130,26 @@ ADMIN_EMAILS = {
     if email.strip()
 }
 
-OPENROUTER_MODEL = "openrouter/free"
+# Free OpenRouter models - no extra API key needed. If the primary
+# model is rate-limited, overloaded or withdrawn from the free tier,
+# requests retry once on the fallback (OpenRouter's auto-router,
+# which picks any currently available free model).
+OPENROUTER_MODEL = (
+    os.getenv("OPENROUTER_MODEL", "").strip()
+    or "google/gemma-4-26b-a4b-it:free"
+)
+
+OPENROUTER_FALLBACK_MODEL = (
+    os.getenv("OPENROUTER_FALLBACK_MODEL", "").strip()
+    or "openrouter/free"
+)
+
+OPENROUTER_TIMEOUT_SECONDS = float(
+    os.getenv("OPENROUTER_TIMEOUT_SECONDS", "60")
+)
 
 # Character budgets for summarization (rough proxy for token
-# budget, since openrouter/free has a limited context window).
+# budget, kept conservative so any free model's context fits).
 SUMMARY_SINGLE_PASS_CHAR_LIMIT = 12000
 SUMMARY_BATCH_CHAR_LIMIT = 12000
 
@@ -195,17 +218,61 @@ except Exception as e:
 # EMBEDDING MODEL
 # ============================================================
 
+# all-MiniLM-L6-v2 through fastembed's ONNX runtime: the same
+# 384-dim, normalised vectors as the sentence-transformers version
+# (so existing pgvector rows stay valid), without loading PyTorch.
+
+EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+EMBEDDING_DIMENSIONS = 384
+
+# Kept beside the app rather than in the OS temp folder, which can
+# be cleared and would force a re-download at startup.
+EMBEDDING_CACHE_DIR = os.getenv(
+    "FASTEMBED_CACHE_DIR",
+    str(Path(__file__).resolve().parent / ".fastembed_cache")
+)
+
 print(
     "Loading embedding model..."
 )
 
-embedding_model = SentenceTransformer(
-    "all-MiniLM-L6-v2"
+embedding_model = TextEmbedding(
+    model_name=EMBEDDING_MODEL_NAME,
+    cache_dir=EMBEDDING_CACHE_DIR
 )
 
 print(
     "Embedding model loaded successfully!"
 )
+
+
+def embed_texts(
+    texts: list[str]
+) -> np.ndarray:
+    """
+    Embed a batch of texts into an (n, 384) array of unit vectors.
+    """
+
+    vectors = np.array(
+        list(embedding_model.embed(texts)),
+        dtype=np.float32
+    )
+
+    # fastembed already normalises this model; kept explicit so
+    # cosine search never depends on that default.
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+
+    return vectors / np.where(norms == 0, 1, norms)
+
+
+def embed_text(
+    text: str
+) -> np.ndarray:
+    """
+    Embed a single text into a 384-dim unit vector.
+    """
+
+    return embed_texts([text])[0]
 
 
 # ============================================================
@@ -348,15 +415,21 @@ def health_check():
             "JWT",
 
         "embedding_model":
-            "all-MiniLM-L6-v2",
+            f"{EMBEDDING_MODEL_NAME} (fastembed ONNX)",
 
         "embedding_dimensions":
-            384,
+            EMBEDDING_DIMENSIONS,
 
         "openrouter_configured":
             bool(
                 OPENROUTER_API_KEY
-            )
+            ),
+
+        "llm_model":
+            OPENROUTER_MODEL,
+
+        "llm_fallback_model":
+            OPENROUTER_FALLBACK_MODEL
     }
 
 
@@ -1133,12 +1206,8 @@ def retrieve_chunks(
     # Question embedding
     # --------------------------------------------------------
 
-    question_embedding = (
-        embedding_model.encode(
-            question,
-            convert_to_numpy=True,
-            normalize_embeddings=True
-        )
+    question_embedding = embed_text(
+        question
     )
 
 
@@ -1336,10 +1405,8 @@ async def upload_pdf(
         ]
 
 
-        embeddings = embedding_model.encode(
-            texts,
-            convert_to_numpy=True,
-            normalize_embeddings=True
+        embeddings = embed_texts(
+            texts
         )
 
 
@@ -1349,12 +1416,12 @@ async def upload_pdf(
 
         if (
             len(embeddings.shape) != 2
-            or embeddings.shape[1] != 384
+            or embeddings.shape[1] != EMBEDDING_DIMENSIONS
         ):
 
             raise RuntimeError(
                 "Unexpected embedding dimensions. "
-                f"Expected 384, received {embeddings.shape}."
+                f"Expected {EMBEDDING_DIMENSIONS}, received {embeddings.shape}."
             )
 
 
@@ -1577,13 +1644,91 @@ def semantic_search(
 # CALL OPENROUTER CHAT COMPLETION
 # ============================================================
 
-async def call_openrouter(
-    messages: list[dict],
-    timeout: float = 60.0
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+# Worth retrying on the fallback model: rate limited (429), model
+# overloaded or unreachable upstream (502/503), or the model no
+# longer offered on the free tier (404 "no endpoints found").
+OPENROUTER_FALLBACK_STATUSES = {404, 429, 502, 503}
+
+
+class OpenRouterError(Exception):
+
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+async def request_completion(
+    client: httpx.AsyncClient,
+    model: str,
+    messages: list[dict]
 ) -> tuple[str, str]:
     """
-    Send a chat completion request to OpenRouter and return
-    (answer_text, model_used). Shared by /ask and /summarize.
+    One chat completion against one model. Raises OpenRouterError
+    for anything that isn't a usable, non-empty answer.
+    """
+
+    response = await client.post(
+        OPENROUTER_URL,
+        headers={
+            "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+            "Content-Type": "application/json"
+        },
+        json={
+            "model": model,
+            "messages": messages
+        }
+    )
+
+    if response.status_code != 200:
+        raise OpenRouterError(response.status_code, response.text)
+
+    try:
+        data = response.json()
+    except ValueError:
+        raise OpenRouterError(502, "OpenRouter returned invalid JSON.")
+
+    # Upstream provider failures can arrive as HTTP 200 + an error body
+    if data.get("error"):
+        error = data["error"] if isinstance(data["error"], dict) else {}
+
+        try:
+            code = int(error.get("code") or 502)
+        except (TypeError, ValueError):
+            code = 502
+
+        if not 400 <= code <= 599:
+            code = 502
+
+        raise OpenRouterError(
+            code,
+            str(error.get("message") or data["error"])
+        )
+
+    choices = data.get("choices") or []
+    content = (
+        (choices[0].get("message") or {}).get("content")
+        if choices
+        else None
+    )
+
+    if not content or not content.strip():
+        raise OpenRouterError(502, "OpenRouter returned an empty answer.")
+
+    return content, data.get("model") or model
+
+
+async def call_openrouter(
+    messages: list[dict],
+    timeout: float = OPENROUTER_TIMEOUT_SECONDS
+) -> tuple[str, str]:
+    """
+    Send a chat completion to the configured free model and return
+    (answer_text, model_used). If it is rate-limited, unavailable or
+    times out, retry once on the fallback model. Shared by /ask,
+    /summarize, /quizzes, /exam and /flashcards.
     """
 
     if not OPENROUTER_API_KEY:
@@ -1592,57 +1737,50 @@ async def call_openrouter(
             detail="OpenRouter API key is not configured."
         )
 
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json"
-    }
+    models = [OPENROUTER_MODEL]
 
-    payload = {
-        "model": OPENROUTER_MODEL,
-        "messages": messages
-    }
+    if OPENROUTER_FALLBACK_MODEL and OPENROUTER_FALLBACK_MODEL != OPENROUTER_MODEL:
+        models.append(OPENROUTER_FALLBACK_MODEL)
 
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers=headers,
-                json=payload
-            )
+    async with httpx.AsyncClient(timeout=timeout) as client:
 
-        if response.status_code != 200:
-            raise HTTPException(
-                status_code=response.status_code,
-                detail=f"OpenRouter error: {response.text}"
-            )
+        for index, model in enumerate(models):
 
-        data = response.json()
+            has_fallback = index < len(models) - 1
 
-        if "choices" not in data or not data["choices"]:
-            raise HTTPException(
-                status_code=502,
-                detail="OpenRouter returned an unexpected response."
-            )
+            try:
+                return await request_completion(client, model, messages)
 
-        answer = data["choices"][0]["message"]["content"]
-        model_used = data.get("model", "unknown")
+            except OpenRouterError as e:
+                if not has_fallback or e.status_code not in OPENROUTER_FALLBACK_STATUSES:
+                    raise HTTPException(
+                        status_code=e.status_code,
+                        detail=f"OpenRouter error ({model}): {e.detail}"
+                    )
 
-        return answer, model_used
+                print(
+                    f"WARNING: OpenRouter model {model} failed "
+                    f"({e.status_code}); retrying with {models[index + 1]}"
+                )
 
-    except HTTPException:
-        raise
+            except httpx.TimeoutException:
+                if not has_fallback:
+                    raise HTTPException(
+                        status_code=504,
+                        detail="OpenRouter request timed out. Please try again."
+                    )
 
-    except httpx.TimeoutException:
-        raise HTTPException(
-            status_code=504,
-            detail="OpenRouter request timed out. Please try again."
-        )
+                print(
+                    f"WARNING: OpenRouter model {model} timed out; "
+                    f"retrying with {models[index + 1]}"
+                )
 
-    except httpx.RequestError as e:
-        raise HTTPException(
-            status_code=502,
-            detail=f"Could not connect to OpenRouter: {str(e)}"
-        )
+            except httpx.RequestError as e:
+                # A network problem would hit the fallback too
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Could not connect to OpenRouter: {str(e)}"
+                )
 
 
 # ============================================================
@@ -2266,6 +2404,20 @@ IMPORTANT RULES:
 # PARSE AI-GENERATED QUIZ JSON
 # ============================================================
 
+def unwrap_json_list(data):
+    """
+    Some models wrap the requested JSON array in an object, e.g.
+    {"questions": [...]} or {"flashcards": [...]}; return the array.
+    """
+
+    if isinstance(data, dict):
+        for value in data.values():
+            if isinstance(value, list):
+                return value
+
+    return data
+
+
 def parse_quiz_questions(raw_text: str):
     """
     Parse and validate the LLM's JSON quiz response into a clean
@@ -2300,6 +2452,8 @@ def parse_quiz_questions(raw_text: str):
                 status_code=502,
                 detail="Could not parse the AI-generated quiz. Please try again."
             )
+
+    data = unwrap_json_list(data)
 
     if not isinstance(data, list):
         raise HTTPException(
@@ -2959,6 +3113,8 @@ def parse_flashcards(raw_text: str):
                 status_code=502,
                 detail="Could not parse the AI-generated flashcards. Please try again."
             )
+
+    data = unwrap_json_list(data)
 
     if not isinstance(data, list):
         raise HTTPException(

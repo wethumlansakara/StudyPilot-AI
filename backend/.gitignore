@@ -1,5 +1,6 @@
 .env
 uploads/
+.fastembed_cache/
 venv/
 __pycache__/
 *.pyc
