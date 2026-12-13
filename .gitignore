@@ -6,6 +6,9 @@
 .DS_Store
 Thumbs.db
 
+# Personal Claude Code settings
+.claude/settings.local.json
+
 # Editor / IDE
 .vscode/*
 !.vscode/extensions.json
@@ -13,6 +16,11 @@ Thumbs.db
 
 # Logs
 *.log
+logs/
+
+# Personal notes with real credentials - never commit
+Help.txt
+help.txt
 
 # Python (defensive - real backend ignores live in backend/.gitignore)
 __pycache__/

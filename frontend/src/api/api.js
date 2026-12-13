@@ -1,5 +1,8 @@
+// The backend runs on port 8000 of whichever machine served this
+// page - so it works on this PC and on a phone on the same WiFi,
+// without hardcoding the PC's LAN IP.
 const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+  `${window.location.protocol}//${window.location.hostname}:8000`;
 
 
 // ============================================================

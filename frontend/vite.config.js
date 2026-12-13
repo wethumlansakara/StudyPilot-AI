@@ -7,4 +7,9 @@ export default defineConfig({
     react(),
     tailwindcss(),
   ],
+  server: {
+    // Listen on the LAN too, so the dev server is reachable from
+    // a phone/tablet on the same WiFi network, not just this PC.
+    host: true,
+  },
 });

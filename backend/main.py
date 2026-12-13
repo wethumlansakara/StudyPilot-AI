@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from sentence_transformers import SentenceTransformer
 from dotenv import load_dotenv
 
-import fitz
+import pymupdf
 import io
 import json
 import re
@@ -139,6 +139,12 @@ app.add_middleware(
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ],
+    # Same-WiFi phone/tablet access to the local dev server, on
+    # whatever private IP the router currently gives this PC.
+    allow_origin_regex=(
+        r"http://(192\.168|10|172\.(1[6-9]|2\d|3[01]))"
+        r"(\.\d{1,3}){2,3}:5173"
+    ),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -1203,7 +1209,7 @@ async def upload_pdf(
             )
 
 
-        document = fitz.open(
+        document = pymupdf.open(
             stream=io.BytesIO(pdf_bytes),
             filetype="pdf"
         )
