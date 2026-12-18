@@ -1,0 +1,65 @@
+/* The sidebar is a sheet of frosted glass over the living background */
+
+.app-sidebar {
+  background: linear-gradient(rgb(255 255 255 / 0.62), rgb(255 255 255 / 0.46));
+  box-shadow: inset -1px 0 0 rgb(255 255 255 / 0.6), 18px 0 40px -34px rgb(28 50 120 / 0.4);
+}
+
+.dark .app-sidebar {
+  background: linear-gradient(rgb(13 22 50 / 0.6), rgb(8 14 34 / 0.5));
+  box-shadow: inset -1px 0 0 rgb(165 188 255 / 0.05);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .app-sidebar,
+  .dark .app-sidebar {
+    background: var(--color-rail);
+    backdrop-filter: none;
+  }
+}
+
+/* Where you are: lit from above, with its own light on the glass below */
+.nav-pill {
+  background: linear-gradient(180deg, #2f62f5, #2257f0 52%, #1c4bd6);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.42),
+    inset 0 0 0 1px rgb(255 255 255 / 0.08),
+    0 1px 2px rgb(22 56 163 / 0.4),
+    0 10px 22px -8px rgb(34 87 240 / 0.62);
+}
+
+/* Pressed into the glass */
+.search-well {
+  border: 1px solid rgb(28 50 120 / 0.14);
+  background: rgb(28 50 120 / 0.045);
+  box-shadow: inset 0 1.5px 4px rgb(28 50 120 / 0.1), 0 1px 0 rgb(255 255 255 / 0.8);
+  transition: border-color 0.2s, background-color 0.2s;
+}
+
+.search-well:hover {
+  border-color: var(--color-brand-400);
+  background: rgb(255 255 255 / 0.55);
+}
+
+.dark .search-well {
+  border-color: rgb(165 188 255 / 0.15);
+  background: rgb(2 6 20 / 0.38);
+  box-shadow: inset 0 1.5px 5px rgb(0 0 0 / 0.5), 0 1px 0 rgb(165 188 255 / 0.07);
+}
+
+.dark .search-well:hover {
+  border-color: var(--color-brand-400);
+  background: rgb(120 155 255 / 0.09);
+}
+
+/* A raised glass tile: the open subject, and the bar at the bottom */
+.glass-tile {
+  border: 1px solid var(--hairline);
+  background: linear-gradient(rgb(255 255 255 / 0.85), rgb(255 255 255 / 0.5));
+  box-shadow: inset 0 1px 0 #ffffff, 0 6px 16px -10px rgb(28 50 120 / 0.35);
+}
+
+.dark .glass-tile {
+  background: linear-gradient(rgb(120 155 255 / 0.14), rgb(120 155 255 / 0.06));
+  box-shadow: inset 0 1px 0 rgb(200 218 255 / 0.14), 0 6px 16px -10px rgb(0 0 0 / 0.8);
+}

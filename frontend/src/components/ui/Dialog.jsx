@@ -2,11 +2,31 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { m, useIsPresent } from "framer-motion";
 
-// Modal dialog. The page behind is inert, so focus stays inside; Escape or a
-// click outside closes it unless it's `busy`. Focus starts on the element
-// marked data-autofocus and returns to where it was. Render it inside
-// <AnimatePresence>.
-function Dialog({ labelledBy, onClose, busy = false, role = "dialog", className = "max-w-lg", children }) {
+const FOCUSABLE =
+  "a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])";
+
+// Tab goes round inside the panel and never out of it
+function keepTabInside(event, panel) {
+  const items = [...panel.querySelectorAll(FOCUSABLE)].filter((item) => item.checkVisibility());
+  const [first, last] = [items[0], items[items.length - 1]];
+  const from = document.activeElement;
+  const outside = !panel.contains(from) || from === panel;
+
+  if (items.length === 0) {
+    event.preventDefault();
+    panel.focus();
+  } else if (event.shiftKey ? outside || from === first : outside || from === last) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+}
+
+// Modal dialog, named by the element `labelledBy` or by `label`. The page
+// behind is inert and Tab stays inside; Escape or a click outside closes it
+// unless it's `busy`. Focus starts on the element marked data-autofocus and
+// returns to where it was. `top` hangs it from the top of the screen.
+// Render it inside <AnimatePresence>.
+function Dialog({ labelledBy, label, onClose, busy = false, top = false, role = "dialog", className = "max-w-lg", children }) {
   const isPresent = useIsPresent();
   const panelRef = useRef(null);
   const [opener] = useState(() => document.activeElement);
@@ -30,7 +50,9 @@ function Dialog({ labelledBy, onClose, busy = false, role = "dialog", className 
 
   useEffect(() => {
     function handleKeyDown(event) {
-      if (event.key === "Escape" && isPresent) {
+      if (event.key === "Tab" && isPresent) {
+        keepTabInside(event, panelRef.current);
+      } else if (event.key === "Escape" && isPresent) {
         // Only the dialog closes, not a panel behind it
         event.stopImmediatePropagation();
 
@@ -47,7 +69,7 @@ function Dialog({ labelledBy, onClose, busy = false, role = "dialog", className 
 
   return createPortal(
     <m.div
-      className="fixed inset-0 z-60 flex items-end justify-center p-3 sm:items-center sm:p-6"
+      className={`fixed inset-0 z-60 flex justify-center ${top ? "items-start p-4 pt-[12vh]" : "items-end p-3 sm:items-center sm:p-6"}`}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
@@ -64,6 +86,7 @@ function Dialog({ labelledBy, onClose, busy = false, role = "dialog", className 
         role={role}
         aria-modal="true"
         aria-labelledby={labelledBy}
+        aria-label={label}
         tabIndex={-1}
         initial={{ y: 36, scale: 0.97 }}
         animate={{ y: 0, scale: 1 }}

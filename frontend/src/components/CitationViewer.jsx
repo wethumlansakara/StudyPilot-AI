@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { m, useIsPresent } from "framer-motion";
+import { m, useIsPresent, useReducedMotion } from "framer-motion";
 import { ChevronLeft, ChevronRight, ExternalLink, Quote, X } from "lucide-react";
 
 import { getDocumentFileUrl, getDocumentPage } from "../api/api";
 import Alert from "./ui/Alert";
 import IconButton from "./ui/IconButton";
+import PdfIcon from "./ui/PdfIcon";
+import { Bone } from "./ui/Skeletons";
 import { isTypingTarget } from "./ui/helpers";
 
 const PANEL_SPRING = { type: "spring", stiffness: 260, damping: 32 };
@@ -32,11 +34,10 @@ function splitAroundSnippet(text, snippet) {
   return null;
 }
 
-
 // Everything that belongs to one citation. Rendered with
 // key={`${document_id}:${page}`} so each citation starts fresh,
 // while the sliding panel around it stays put.
-function CitationBody({ citation, onClose }) {
+function CitationBody({ citation, onClose, iconRef, iconHidden }) {
   const documentId = citation.document_id;
 
   const [mode, setMode] = useState("loading"); // loading | pdf | text | error
@@ -186,7 +187,8 @@ function CitationBody({ citation, onClose }) {
       {/* Header */}
       <div className="relative z-10 border-b border-border bg-surface px-3 pb-2 pt-3 sm:px-4">
         <div className="flex items-center gap-1">
-          <div className="min-w-0 flex-1 pl-1">
+          <PdfIcon ref={iconRef} className={iconHidden ? "invisible" : ""} />
+          <div className="min-w-0 flex-1 pl-2">
             <p className="truncate font-display text-lg font-bold leading-tight">{citation.filename}</p>
             <p className="text-sm text-muted-foreground">
               {mode === "pdf" ? "Original PDF" : mode === "text" ? "Text from the page" : "Opening..."}
@@ -200,7 +202,7 @@ function CitationBody({ citation, onClose }) {
               rel="noreferrer"
               aria-label="Open in a new tab"
               title="Open in a new tab"
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/7 hover:text-foreground"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/7 hover:text-foreground"
             >
               <ExternalLink size={18} />
             </a>
@@ -226,7 +228,7 @@ function CitationBody({ citation, onClose }) {
               value={pageInput}
               onChange={(event) => setPageInput(event.target.value)}
               onBlur={handlePageSubmit}
-              className="h-9 w-13 rounded-lg border border-border bg-surface text-center font-semibold text-foreground outline-none [appearance:textfield] focus:border-brand-400 focus:ring-4 focus:ring-brand-400/25 [&::-webkit-inner-spin-button]:appearance-none"
+              className="h-11 w-13 rounded-lg border border-border bg-surface text-center font-semibold text-foreground outline-none [appearance:textfield] focus:border-brand-400 focus:ring-4 focus:ring-brand-400/25 [&::-webkit-inner-spin-button]:appearance-none"
             />
 
             {totalPages && <span>of {totalPages}</span>}
@@ -244,7 +246,7 @@ function CitationBody({ citation, onClose }) {
             <button
               type="button"
               onClick={() => goToPage(citation.page)}
-              className="ml-auto h-9 rounded-full bg-marker px-3.5 text-sm font-semibold text-ink transition hover:brightness-105"
+              className="ml-auto h-11 rounded-full bg-marker px-3.5 text-sm font-semibold text-ink transition hover:brightness-105"
             >
               Back to page {citation.page}
             </button>
@@ -274,11 +276,14 @@ function CitationBody({ citation, onClose }) {
 
       {/* Body */}
       <div className="min-h-0 flex-1 p-3">
-
         {mode === "loading" && (
           <div className="flex h-full flex-col gap-3" aria-busy="true">
-            <div className="h-6 w-1/3 animate-pulse rounded-lg bg-foreground/10" />
-            <div className="flex-1 animate-pulse rounded-xl bg-foreground/5" />
+            <span className="flex flex-1 flex-col rounded-xl border border-border bg-surface p-6 sm:p-10">
+              <Bone className="h-8 w-3/5" />
+              {["w-full", "w-11/12", "w-full", "w-4/5", "w-full", "w-2/3"].map((width, index) => (
+                <Bone key={index} className={`mt-5 h-4 ${width}`} />
+              ))}
+            </span>
           </div>
         )}
 
@@ -341,10 +346,46 @@ function CitationBody({ citation, onClose }) {
   );
 }
 
+// Carries the PDF's icon from its row in the list to the viewer's header
+function FlyingIcon({ from, panelRef, targetRef, onLanded }) {
+  const ref = useRef(null);
+
+  useLayoutEffect(() => {
+    // Where the header will be once the panel has slid in
+    const panel = panelRef.current;
+    const target = targetRef.current.getBoundingClientRect();
+    const edge = panel.getBoundingClientRect();
+    const x = panel.offsetLeft + target.left - edge.left;
+    const y = target.top - edge.top;
+
+    const flight = ref.current.animate(
+      [
+        { transform: `translate(${from.left}px, ${from.top}px)` },
+        { transform: `translate(${x}px, ${y}px)` },
+      ],
+      { duration: 520, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "both" }
+    );
+
+    flight.onfinish = onLanded;
+
+    return () => flight.cancel();
+  }, [from, panelRef, targetRef, onLanded]);
+
+  return <PdfIcon ref={ref} className="pointer-events-none fixed left-0 top-0 z-50" />;
+}
+
 // Side-by-side source viewer. Render it inside <AnimatePresence> so
-// it can spring out when closed.
+// it can spring out when closed. `citation.from` is where its icon was on
+// screen, if it was opened from a list.
 function CitationViewer({ citation, onClose }) {
   const isPresent = useIsPresent();
+  const still = useReducedMotion();
+
+  const panelRef = useRef(null);
+  const iconRef = useRef(null);
+  const [landed, setLanded] = useState(null);
+  const flying = isPresent && !still && citation.from && landed !== citation.from;
+  const land = useCallback(() => setLanded(citation.from), [citation.from]);
 
   // Desktop: reflow the page so chat and PDF sit side by side. The
   // class goes as soon as the panel starts closing, so the page
@@ -384,6 +425,7 @@ function CitationViewer({ citation, onClose }) {
       />
 
       <m.aside
+        ref={panelRef}
         role="dialog"
         aria-label={`Source: ${citation.filename}`}
         initial={{ x: "100%", opacity: 0.6 }}
@@ -396,8 +438,12 @@ function CitationViewer({ citation, onClose }) {
           key={`${citation.document_id}:${citation.page}`}
           citation={citation}
           onClose={onClose}
+          iconRef={iconRef}
+          iconHidden={Boolean(flying)}
         />
       </m.aside>
+
+      {flying && <FlyingIcon from={citation.from} panelRef={panelRef} targetRef={iconRef} onLanded={land} />}
     </>,
     document.body
   );

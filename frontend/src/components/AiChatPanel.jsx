@@ -23,6 +23,7 @@ import { queryClient } from "../api/queries";
 import MarkdownContent from "./MarkdownContent";
 import BookmarkButton from "./BookmarkButton";
 import CitationViewer from "./CitationViewer";
+import TutorOrb from "./TutorOrb";
 import CopyButton from "./ui/CopyButton";
 import Kbd from "./ui/Kbd";
 import { isTypingTarget, plural } from "./ui/helpers";
@@ -69,36 +70,36 @@ function BotAvatar() {
   );
 }
 
-// Until the first words arrive. The citations come before them, so it can
-// say how far the backend has got.
-function Thinking({ sources }) {
-  const pages = sources.length;
+// The citations come before the first words, so the backend's own events say
+// which of the three it is
+function stateOf(entry) {
+  if (entry.answer) return "writing";
+  return entry.sources.length > 0 ? "reading" : "searching";
+}
+
+const STATE_TEXT = {
+  searching: () => "Searching your PDFs",
+  reading: (sources) => `Reading ${plural(sources.length, "matching page")}`,
+  writing: () => "Writing your answer",
+};
+
+// Under the answer while it's written, where Copy and Save go afterwards
+function TutorStatus({ entry }) {
+  const state = stateOf(entry);
 
   return (
-    <m.div
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ ...BUBBLE_SPRING, delay: 0.12 }}
-    >
-      <p className="flex items-center gap-2.5 font-semibold text-foreground-soft">
-        <span aria-hidden="true" className="flex gap-1">
-          {[0, 1, 2].map((dot) => (
-            <m.span
-              key={dot}
-              className="h-2 w-2 rounded-full bg-brand-500"
-              animate={{ y: [0, -5, 0] }}
-              transition={{ duration: 0.9, repeat: Infinity, delay: dot * 0.15 }}
-            />
-          ))}
-        </span>
-        {pages > 0 ? `Reading ${plural(pages, "matching page")}` : "Searching your PDFs"}
-      </p>
-      <div aria-hidden="true" className="mt-4 space-y-3">
-        {["w-full", "w-11/12", "w-2/3"].map((width) => (
-          <div key={width} className={`skeleton h-4 ${width}`} />
-        ))}
-      </div>
-    </m.div>
+    <div className="mt-3 flex h-11 items-center gap-3.5 pl-1">
+      <TutorOrb state={state} />
+      <m.span
+        key={state}
+        initial={{ opacity: 0, x: -8 }}
+        animate={{ opacity: 1, x: 0 }}
+        transition={{ duration: 0.3 }}
+        className="font-semibold text-foreground-soft"
+      >
+        {STATE_TEXT[state](entry.sources)}
+      </m.span>
+    </div>
   );
 }
 
@@ -117,7 +118,7 @@ function SourcePills({ sources, active, onOpen }) {
             disabled={!source.document_id}
             aria-pressed={isActive}
             title={`Open ${source.filename} at page ${source.page}`}
-            className={`inline-flex h-10 max-w-full items-center gap-2 rounded-full border pl-1.5 pr-3.5 text-sm font-semibold transition disabled:cursor-default ${
+            className={`inline-flex h-11 max-w-full items-center gap-2 rounded-full border pl-1.5 pr-3.5 text-sm font-semibold transition disabled:cursor-default ${
               isActive
                 ? "border-marker bg-marker text-ink shadow-[0_0_0_4px_rgb(255_221_74/0.35)]"
                 : "border-border bg-surface text-foreground hover:border-marker hover:bg-marker hover:text-ink hover:shadow-[0_0_0_4px_rgb(255_221_74/0.35)]"
@@ -341,6 +342,7 @@ function AiChatPanel({
     }
   }
 
+  const newest = chatHistory[chatHistory.length - 1];
   const ScopeIcon = scopeType === "document" ? FileText : Layers;
 
   const title =
@@ -354,8 +356,8 @@ function AiChatPanel({
       : "Answers use everything you've uploaded";
 
   return (
-    <section aria-label="AI tutor" className={`panel flex flex-col overflow-hidden ${className}`}>
-      <header className="flex shrink-0 items-center gap-3 border-b border-border py-3 pl-4 pr-3 sm:pl-6">
+    <section aria-label="AI tutor" className={`flex flex-col overflow-hidden ${className}`}>
+      <header className="flex shrink-0 items-center gap-3 border-b border-hairline py-3 pr-1 sm:px-6">
         <ScopeIcon size={22} className="shrink-0 text-brand-500" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-lg font-bold leading-tight">{title}</h2>
@@ -367,7 +369,7 @@ function AiChatPanel({
             type="button"
             onClick={handleNewChat}
             disabled={asking}
-            className="flex h-10 shrink-0 items-center gap-2 rounded-full px-3.5 text-sm font-semibold text-foreground-soft transition-colors hover:bg-foreground/7 hover:text-foreground disabled:opacity-50"
+            className="flex h-11 shrink-0 items-center gap-2 rounded-full px-3.5 text-sm font-semibold text-foreground-soft transition-colors hover:bg-foreground/7 hover:text-foreground disabled:opacity-50"
           >
             <SquarePen size={16} />
             New chat
@@ -437,8 +439,6 @@ function AiChatPanel({
                   <BotAvatar />
 
                   <div className="min-w-0 flex-1 pt-1.5" aria-busy={entry.streaming}>
-                    {entry.streaming && !entry.answer && <Thinking sources={entry.sources} />}
-
                     <MarkdownContent
                       content={entry.answer}
                       className={`sm:text-[17px] ${entry.streaming ? "typing-cursor" : ""}`}
@@ -447,6 +447,8 @@ function AiChatPanel({
                     {entry.sources.length > 0 && (entry.answer || !entry.error) && (
                       <SourcePills sources={entry.sources} active={activeCitation} onOpen={setActiveCitation} />
                     )}
+
+                    {entry.streaming && !entry.error && <TutorStatus entry={entry} />}
 
                     {entry.error && (
                       <div role="alert" className={`w-fit rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-rose-700 dark:text-rose-300 ${entry.answer ? "mt-5" : ""}`}>
@@ -489,7 +491,7 @@ function AiChatPanel({
 
       {/* The text itself would be read out again with every new word */}
       <p role="status" className="sr-only">
-        {asking ? "Writing an answer" : chatHistory.length > 0 ? "Answer finished" : ""}
+        {asking ? STATE_TEXT[stateOf(newest)](newest.sources) : newest ? "Answer finished" : ""}
       </p>
 
       <div className="shrink-0 px-3 pb-3 sm:px-6 sm:pb-4">

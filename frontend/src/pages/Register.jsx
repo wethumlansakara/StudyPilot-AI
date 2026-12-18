@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate, useOutletContext } from "react-router-dom";
+import { useLocation, useNavigate, useOutletContext } from "react-router-dom";
 import { Lock, Mail, Rocket, User } from "lucide-react";
 
 import { registerUser } from "../api/api";
@@ -8,9 +8,15 @@ import FormError from "../components/auth/FormError";
 import PasswordStrength from "../components/auth/PasswordStrength";
 import TactileButton from "../components/ui/TactileButton";
 import { celebrate } from "../lib/celebrate";
+import { returnPath } from "../lib/session";
+import { usePageTitle } from "../lib/usePageTitle";
 
 function Register() {
   const navigate = useNavigate();
+  const location = useLocation();
+
+  usePageTitle("Create account");
+
   // Tells the 3D scene behind the card how things are going
   const signal = useOutletContext();
 
@@ -58,7 +64,7 @@ function Register() {
       signal("success");
       await celebrate();
 
-      navigate("/dashboard");
+      navigate(returnPath(location), { replace: true });
     } catch (err) {
       signal("error");
       setError(

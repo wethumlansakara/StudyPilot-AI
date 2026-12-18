@@ -8,7 +8,7 @@ import ThemeToggle from "../ThemeToggle";
 import AuthBackdrop from "./AuthBackdrop";
 import { useSceneMode } from "./useSceneMode";
 import "../nav.css";
-import "../ui/glass.css";
+import "../ui/lightSweep.css";
 import "./auth.css";
 
 const EASE = [0.22, 1, 0.36, 1];
@@ -54,7 +54,7 @@ function Tagline({ text }) {
 // stage and the card carry on while the form inside changes. The pages get
 // `signal` as outlet context to tell the scene how a submit went.
 function AuthLayout() {
-  const { pathname } = useLocation();
+  const { pathname, state } = useLocation();
   const { mode, signal, listeners } = useSceneMode();
   const outlet = useOutlet(signal);
   const active = TABS.find((tab) => tab.path === pathname) || TABS[0];
@@ -98,6 +98,7 @@ function AuthLayout() {
                   <Link
                     key={tab.path}
                     to={tab.path}
+                    state={state}
                     aria-current={tab === active ? "page" : undefined}
                     className={`relative flex min-h-11 items-center justify-center rounded-full font-semibold transition-colors ${
                       tab === active ? "text-white" : "text-foreground-soft hover:text-foreground"

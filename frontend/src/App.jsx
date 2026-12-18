@@ -76,7 +76,9 @@ const router = createBrowserRouter([
 
 // From any page, including the full-screen quiz and flashcards
 window.addEventListener(SESSION_EXPIRED_EVENT, () => {
-  router.navigate("/login", { replace: true });
+  const { pathname, search } = router.state.location;
+
+  router.navigate("/login", { replace: true, state: { from: pathname + search } });
 });
 
 // The app loads underneath the intro, out of reach until it's revealed

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AnimatePresence, m } from "framer-motion";
 import { Bookmark, FileText, GraduationCap, ShieldCheck, Trash2, Users } from "lucide-react";
@@ -19,6 +19,7 @@ import SearchField from "../components/ui/SearchField";
 import Segmented from "../components/ui/Segmented";
 import Select from "../components/ui/Select";
 import StatTiles from "../components/ui/StatTiles";
+import { Loading, RowsSkeleton, TilesSkeleton } from "../components/ui/Skeletons";
 import { formatDate, initials, plural } from "../components/ui/helpers";
 import { perWeek } from "../lib/activity";
 import { confirmAction } from "../lib/confirm";
@@ -32,7 +33,7 @@ const COMPARE = {
   subjects: (a, b) => b.total_subjects - a.total_subjects,
 };
 
-const ROW_GRID = "md:grid-cols-[minmax(0,2.4fr)_5rem_4rem_8rem_6rem_2.5rem]";
+const ROW_GRID = "md:grid-cols-[minmax(0,2.4fr)_5rem_4rem_8rem_6rem_2.75rem]";
 
 function Admin() {
   const navigate = useNavigate();
@@ -47,6 +48,7 @@ function Admin() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [reloads, reload] = useReducer((count) => count + 1, 0);
   const [success, setSuccess] = useState("");
   const [deletingId, setDeletingId] = useState(null);
 
@@ -58,7 +60,7 @@ function Admin() {
         const me = await getCurrentUser();
 
         if (!me.is_admin) {
-          navigate("/dashboard");
+          navigate("/dashboard", { viewTransition: true });
           return;
         }
 
@@ -82,7 +84,7 @@ function Admin() {
     }
 
     loadAdmin();
-  }, [navigate]);
+  }, [navigate, reloads]);
 
   async function handleDeleteUser(userId, name) {
     const confirmed = await confirmAction({
@@ -146,7 +148,7 @@ function Admin() {
     ].map(([label, value]) => ({ key: label, label, value: Number(value) }));
 
     return (
-      <div className="space-y-5">
+      <div className="space-y-12">
         <AnimatePresence initial={false}>
           {(error || success) && (
             <m.div
@@ -177,8 +179,8 @@ function Admin() {
           ]}
         />
 
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <section className="panel flex min-w-0 flex-col p-5 sm:p-7">
+        <div className="grid grid-cols-1 gap-x-14 gap-y-12 lg:grid-cols-2">
+          <section className="flex min-w-0 flex-col">
             <h2 className="text-xl font-bold">New accounts</h2>
             <p className="mb-6 mt-1 text-foreground-soft">Sign-ups in each of the last {WEEKS} weeks.</p>
             <div className="flex min-h-56 flex-1 flex-col">
@@ -186,14 +188,14 @@ function Admin() {
             </div>
           </section>
 
-          <section className="panel min-w-0 p-5 sm:p-7">
+          <section className="min-w-0">
             <h2 className="text-xl font-bold">What people have made</h2>
             <p className="mb-3 mt-1 text-foreground-soft">Totals across every account.</p>
             <BarRows rows={content} max={Math.max(1, ...content.map((row) => row.value))} label="Content totals" />
           </section>
         </div>
 
-        <section className="pt-5">
+        <section>
           <h2 className="text-2xl font-bold">Registered users</h2>
 
           <div className="mt-4 flex flex-col gap-3 lg:flex-row">
@@ -220,9 +222,9 @@ function Admin() {
 
           <p className="sr-only" aria-live="polite">{plural(visibleUsers.length, "user")} shown</p>
 
-          <div className="panel mt-4 overflow-hidden">
+          <div className="open-list mt-5">
             {/* Column labels (desktop) */}
-            <div aria-hidden="true" className={`hidden gap-4 border-b border-border px-5 py-3 text-sm font-semibold text-muted-foreground md:grid ${ROW_GRID}`}>
+            <div aria-hidden="true" className={`hidden gap-4 py-3 text-sm font-semibold text-muted-foreground md:grid ${ROW_GRID}`}>
               <span>User</span>
               <span className="text-right">Subjects</span>
               <span className="text-right">PDFs</span>
@@ -245,7 +247,7 @@ function Admin() {
                 </button>
               </p>
             ) : (
-              <ul className="divide-y divide-border">
+              <ul className="divide-y divide-hairline">
                 <AnimatePresence initial={false}>
                   {visibleUsers.map((user) => {
                     const isMe = user.id === currentUserId;
@@ -255,7 +257,7 @@ function Admin() {
                         key={user.id}
                         layout="position"
                         exit={{ opacity: 0, x: -40, transition: { duration: 0.22 } }}
-                        className={`grid min-h-18 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 px-4 py-3 transition-colors hover:bg-hover sm:px-5 ${ROW_GRID}`}
+                        className={`open-row grid min-h-18 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 py-3 ${ROW_GRID}`}
                       >
                         <div className="flex min-w-0 items-center gap-3.5">
                           <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-brand-500/15 font-display font-bold text-brand-500">
@@ -290,7 +292,7 @@ function Admin() {
                           )}
                         </span>
 
-                        <span className="col-start-2 row-start-1 flex min-h-10 justify-end md:col-start-auto md:row-start-auto">
+                        <span className="col-start-2 row-start-1 flex min-h-11 justify-end md:col-start-auto md:row-start-auto">
                           {!isMe && (
                             <IconButton
                               icon={Trash2}
@@ -319,13 +321,19 @@ function Admin() {
 
       <PageBody>
         {loading || (!stats && !error) ? (
-          <div className="space-y-5" aria-busy="true">
-            <div className="skeleton h-32" />
-            <div className="skeleton h-72" />
-            <div className="skeleton h-72" />
-          </div>
+          <Loading label="Loading usage">
+            <TilesSkeleton />
+            <RowsSkeleton rows={6} lead="h-11 w-11 rounded-full" buttons={0} className="mt-12" />
+          </Loading>
         ) : error && !stats ? (
-          <Alert>{error}</Alert>
+          <Alert
+            onRetry={() => {
+              setLoading(true);
+              reload();
+            }}
+          >
+            {error}
+          </Alert>
         ) : (
           renderBody()
         )}

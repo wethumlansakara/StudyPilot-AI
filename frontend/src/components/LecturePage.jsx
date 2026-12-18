@@ -1,4 +1,4 @@
-import { m } from "framer-motion";
+import Highlight from "./ui/Highlight";
 
 // A lecture PDF page with the cited sentence highlighted: what the
 // product does, shown instead of described.
@@ -19,17 +19,10 @@ function LecturePage({ className = "" }) {
       <p className="mt-4 text-[15px] leading-7 text-slate-700 sm:text-base sm:leading-8">
         TCP is connection-oriented, so both hosts agree to talk before any data
         is sent.{" "}
-        <m.mark
-          initial={{ backgroundSize: "0% 100%" }}
-          whileInView={{ backgroundSize: "100% 100%" }}
-          viewport={{ once: true }}
-          transition={{ duration: 1.4, delay: 0.7, ease: "easeInOut" }}
-          style={{ backgroundImage: "linear-gradient(#ffdd4a, #ffdd4a)", backgroundRepeat: "no-repeat" }}
-          className="box-decoration-clone bg-transparent px-0.5 text-ink"
-        >
+        <Highlight delay={0.7} className="text-ink">
           The client sends SYN, the server replies with SYN-ACK, and the client
           confirms with ACK.
-        </m.mark>{" "}
+        </Highlight>{" "}
         Each side also chooses an initial sequence number, which keeps segments
         in order if the network delivers them out of turn.
       </p>

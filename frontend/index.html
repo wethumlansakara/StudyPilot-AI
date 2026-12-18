@@ -8,8 +8,18 @@
       name="description"
       content="StudyPilot AI — an AI-powered study assistant that helps students organize lecture materials, ask questions, and prepare smarter."
     />
-    <meta name="theme-color" content="#0b142b" media="(prefers-color-scheme: dark)" />
-    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <!-- The theme the student picked, kept up to date by ThemeContext.jsx -->
+    <meta name="theme-color" content="#ffffff" />
+
+    <!-- How a shared link looks -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="StudyPilot AI" />
+    <meta property="og:title" content="StudyPilot AI: turn lecture PDFs into a course you can finish" />
+    <meta
+      property="og:description"
+      content="Upload a lecture and get a summary, flashcards, quizzes and a practice exam, with an AI tutor that shows the page each answer came from."
+    />
+    <meta name="twitter:card" content="summary" />
 
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -24,7 +34,10 @@
       try {
         var stored = localStorage.getItem("theme");
         var dark = stored ? stored === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
-        if (dark) document.documentElement.classList.add("dark");
+        if (dark) {
+          document.documentElement.classList.add("dark");
+          document.querySelector('meta[name="theme-color"]').content = "#0b142b";
+        }
         // First visit this session: start on the intro's black stage
         if (!sessionStorage.getItem("studypilot_intro_seen") && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
           document.documentElement.setAttribute("data-intro", "");

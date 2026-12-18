@@ -2,7 +2,7 @@ import TactileButton from "./ui/TactileButton";
 
 function EmptyState({ icon: Icon, title, description, actionLabel, onAction }) {
   return (
-    <div className="flex flex-col items-center rounded-3xl border-2 border-dashed border-border px-6 py-12 text-center sm:py-14">
+    <div className="flex flex-col items-center px-6 py-12 text-center sm:py-16">
       {Icon && (
         <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-marker text-ink shadow-[0_5px_0_var(--color-marker-edge)]">
           <Icon size={30} strokeWidth={1.9} />

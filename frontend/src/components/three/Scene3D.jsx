@@ -27,7 +27,7 @@ class SceneBoundary extends Component {
 
 // Shows a lazy 3D scene where the device and the visitor are up for it, and
 // `fallback` everywhere else. It rests while out of sight. `onDrawn` is
-// called once the scene is up.
+// called once the scene's first frames are on screen.
 function Scene3D({ scene: Scene, fallback, onDrawn, ...sceneProps }) {
   const { theme } = useTheme();
   const reducedMotion = useReducedMotion();

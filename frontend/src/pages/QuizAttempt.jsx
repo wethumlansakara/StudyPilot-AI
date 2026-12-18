@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { AnimatePresence, m } from "framer-motion";
 import {
@@ -9,33 +9,35 @@ import {
   Flag,
   PenLine,
   Play,
-  RotateCcw,
   Send,
   X,
 } from "lucide-react";
 
 import {
   deleteSavedQuestion,
+  generateQuiz,
   getQuiz,
+  getQuizAttempts,
   getSavedQuestions,
   saveQuestion,
   startTimedExam,
   submitQuizAttempt,
 } from "../api/api";
-import { refreshStudyData } from "../api/queries";
+import { cachedItem, refreshStudyData } from "../api/queries";
 import Alert from "../components/ui/Alert";
-import Confetti from "../components/ui/Confetti";
 import Segmented from "../components/ui/Segmented";
 import PageBody from "../components/PageBody";
 import FocusHeader from "../components/shell/FocusHeader";
 import MarkdownContent from "../components/MarkdownContent";
 import BookmarkButton from "../components/BookmarkButton";
 import ExamTimer from "../components/ExamTimer";
+import QuizResult from "../components/QuizResult";
+import WritingScene from "../components/WritingScene";
 import TactileButton from "../components/ui/TactileButton";
-import ScoreRing from "../components/ui/ScoreRing";
-import Figures from "../components/ui/Figures";
+import { Loading, QuizSkeleton } from "../components/ui/Skeletons";
 import Kbd from "../components/ui/Kbd";
 import { isTypingTarget, plural, TONE_TEXT } from "../components/ui/helpers";
+import { answersSafeMessage } from "../lib/network";
 import { clearQuizDraft, loadQuizDraft, saveQuizDraft } from "../lib/quizDraft";
 
 const LETTERS = ["A", "B", "C", "D", "E", "F"];
@@ -77,14 +79,6 @@ function unfinishedText(unanswered, flagged) {
   }
 
   return parts.join(" and ");
-}
-
-function resultHeadline(score) {
-  if (score === null || score === undefined) return "Submitted for self-review";
-  if (score >= 90) return "Outstanding!";
-  if (score >= 70) return "Strong result";
-  if (score >= 40) return "Getting there";
-  return "Keep practising";
 }
 
 // How each kind of reviewed question looks
@@ -133,7 +127,7 @@ function OptionCard({ letter, text, selected, onSelect }) {
   );
 }
 
-function QuizAttempt() {
+function QuizSession() {
   const navigate = useNavigate();
   const { subjectId, quizId } = useParams();
 
@@ -154,10 +148,16 @@ function QuizAttempt() {
   const [starting, setStarting] = useState(false);
 
   const [loading, setLoading] = useState(true);
+  const [reloads, reload] = useReducer((count) => count + 1, 0);
   const [reviewFilter, setReviewFilter] = useState("all");
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const [error, setError] = useState("");
+
+  // The best score before this one, and the topic of a drill being written
+  const [previousBest, setPreviousBest] = useState(null);
+  const [practising, setPractising] = useState(null);
+  const [practiseError, setPractiseError] = useState("");
 
   // question text -> saved question id, so bookmarks made in an
   // earlier attempt show as already saved.
@@ -202,7 +202,7 @@ function QuizAttempt() {
     }
 
     loadQuiz();
-  }, [quizId]);
+  }, [quizId, reloads]);
 
   useEffect(() => {
     // Non-critical: if this fails the quiz still works, every
@@ -219,6 +219,32 @@ function QuizAttempt() {
       })
       .catch(() => {});
   }, [subjectId]);
+
+  // A result is only a personal best next to the ones before it. Without
+  // them it's shown like any other.
+  useEffect(() => {
+    if (!result) {
+      return undefined;
+    }
+
+    let cancelled = false;
+
+    getQuizAttempts(quizId)
+      .then((data) => {
+        const earlier = data.attempts
+          .filter((attempt) => attempt.id !== result.id && attempt.score_percent !== null)
+          .map((attempt) => Number(attempt.score_percent));
+
+        if (!cancelled) {
+          setPreviousBest(earlier.length > 0 ? Math.max(...earlier) : null);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [result, quizId]);
 
   // Keep unfinished answers in this browser until they're submitted
   useEffect(() => {
@@ -322,18 +348,32 @@ function QuizAttempt() {
       setConfirmingSubmit(false);
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err) {
-      setError(
-        err.message ||
-          "Could not submit quiz attempt."
-      );
+      setError(answersSafeMessage(err, "Could not submit quiz attempt."));
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
     }
   }
 
+  // Five questions on one topic, like the drills on the Progress page
+  async function handlePractise(topic) {
+    try {
+      setPractising(topic);
+      setPractiseError("");
+
+      const data = await generateQuiz(subjectId, null, 5, 0, null, topic);
+
+      navigate(`/subjects/${subjectId}/quizzes/${data.quiz.id}`, { viewTransition: true });
+    } catch (err) {
+      setPractiseError(err.message || "Could not create a practice quiz for this topic.");
+      setPractising(null);
+    }
+  }
+
   function handleRetake() {
     setResult(null);
+    setPreviousBest(null);
+    setPractiseError("");
     setReviewFilter("all");
     setAnswers({});
     setFlagged([]);
@@ -449,9 +489,6 @@ function QuizAttempt() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   });
 
-  const score = result?.score_percent ?? null;
-  const writtenCount = result ? result.total_questions - result.graded_questions : 0;
-  const incorrectCount = result ? result.graded_questions - result.correct_count : 0;
   const isLast = current === questions.length - 1;
 
   // Graded questions with their place in the quiz, for the review
@@ -468,28 +505,39 @@ function QuizAttempt() {
       .filter((option) => option.count > 0),
   ];
 
+  // The list it was opened from knows the title before the quiz has loaded
+  const title = quiz?.title || cachedItem("quizzes", quizId)?.title || "Quiz";
+
   return (
-    <div className="workspace min-h-dvh overflow-x-clip bg-page text-foreground">
+    <div className="workspace isolate min-h-dvh overflow-x-clip text-foreground">
       <FocusHeader
         backTo={`/subjects/${subjectId}?tab=quizzes`}
         backLabel="Back to subject"
-        title={quiz?.title || "Quiz"}
+        title={title}
+        // While the clock runs, the timer puts it in the tab's title
+        tabTitle={deadline !== null && !timeUp ? null : title}
         detail={quiz && `${quiz.is_exam ? "Practice exam" : "Practice quiz"}, ${plural(quiz.total_questions, "question")}`}
       />
 
       <PageBody width="max-w-3xl">
         {loading ? (
-          <div className="space-y-6" aria-busy="true">
-            <div className="skeleton h-20" />
-            <div className="skeleton h-96" />
-          </div>
+          <Loading label="Loading the questions">
+            <QuizSkeleton />
+          </Loading>
         ) : error && !quiz ? (
-          <Alert>{error}</Alert>
+          <Alert
+            onRetry={() => {
+              setLoading(true);
+              reload();
+            }}
+          >
+            {error}
+          </Alert>
         ) : waitingToStart ? (
           <m.section
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
-            className="panel px-5 py-10 text-center sm:px-10"
+            className="py-10 text-center sm:px-10"
           >
             <Clock size={44} strokeWidth={1.6} className="mx-auto text-brand-500" />
             <h2 className="mt-4 text-3xl font-extrabold sm:text-4xl">
@@ -516,13 +564,13 @@ function QuizAttempt() {
           <>
 
             {error && (
-              <Alert className="mb-6">{error}</Alert>
+              <Alert onRetry={result || timeUp ? undefined : () => handleSubmit(true)} className="mb-6">{error}</Alert>
             )}
 
             {timeUp && !result ? (
 
               /* ======================= Time's up ======================= */
-              <section role="status" className="panel px-5 py-12 text-center sm:px-10">
+              <section role="status" className="py-12 text-center sm:px-10">
                 <h2 className="text-3xl font-extrabold sm:text-4xl">Time's up</h2>
                 <p className="mt-3 text-lg text-foreground-soft">
                   {submitting ? "Handing in your answers..." : "Your answers are safe in this browser, but not handed in yet."}
@@ -544,6 +592,7 @@ function QuizAttempt() {
                 {deadline !== null && (
                   <ExamTimer
                     key={deadline}
+                    title={quiz.title}
                     deadline={deadline}
                     totalSeconds={quiz.time_limit_minutes * 60}
                     onExpire={handleTimeUp}
@@ -592,7 +641,7 @@ function QuizAttempt() {
                         onClick={() => goTo(index)}
                         aria-label={`Question ${index + 1}${isAnswered(item) ? ", answered" : ""}${flagged.includes(item.id) ? ", flagged" : ""}`}
                         aria-current={index === current ? "step" : undefined}
-                        className={`relative flex h-10 min-w-10 items-center justify-center rounded-xl font-semibold tabular-nums transition-colors ${
+                        className={`relative flex h-11 min-w-11 items-center justify-center rounded-xl font-semibold tabular-nums transition-colors ${
                           index === current
                             ? "text-white"
                             : isAnswered(item)
@@ -627,7 +676,7 @@ function QuizAttempt() {
                     animate={{ opacity: 1, x: 0 }}
                     exit={{ opacity: 0, x: slideDirection * -40 }}
                     transition={{ type: "spring", stiffness: 300, damping: 30 }}
-                    className="panel mt-6 p-5 sm:p-8"
+                    className="mt-8"
                   >
                     <div className="mb-3 flex items-start justify-between gap-3">
                       <p className="pt-2 text-foreground-soft">
@@ -639,7 +688,7 @@ function QuizAttempt() {
                         type="button"
                         aria-pressed={flagged.includes(question.id)}
                         onClick={() => toggleFlag(question.id)}
-                        className={`flex h-10 shrink-0 items-center gap-2 rounded-xl px-3 font-semibold transition-colors ${
+                        className={`flex h-11 shrink-0 items-center gap-2 rounded-xl px-3 font-semibold transition-colors ${
                           flagged.includes(question.id)
                             ? "bg-amber-400/20 text-amber-800 dark:text-amber-300"
                             : "text-foreground-soft hover:bg-hover hover:text-foreground"
@@ -777,56 +826,25 @@ function QuizAttempt() {
               /* ==================== Score reveal & review ==================== */
               <>
 
-                <m.section
-                  initial={{ opacity: 0, y: 30 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ type: "spring", stiffness: 150, damping: 18 }}
-                  className="panel px-5 py-10 text-center sm:px-10"
-                >
-                  <h2 className="text-3xl font-extrabold sm:text-4xl">
-                    {resultHeadline(score)}
-                  </h2>
+                <QuizResult
+                  result={result}
+                  reviewed={reviewed}
+                  note={
+                    result.submitted_late
+                      ? "Handed in after the time limit."
+                      : timeUp
+                      ? "Time ran out, so your answers were handed in for you."
+                      : ""
+                  }
+                  isExam={quiz.is_exam}
+                  previousBest={previousBest}
+                  practising={practising !== null}
+                  onPractise={handlePractise}
+                  onRetake={handleRetake}
+                  onBack={() => navigate(`/subjects/${subjectId}`, { viewTransition: true })}
+                />
 
-                  {(result.submitted_late || timeUp) && (
-                    <p className="mt-2 text-foreground-soft">
-                      {result.submitted_late
-                        ? "Handed in after the time limit."
-                        : "Time ran out, so your answers were handed in for you."}
-                    </p>
-                  )}
-
-                  <div className="relative mt-7 flex justify-center">
-                    {score >= 70 && <Confetti />}
-                    <ScoreRing
-                      value={score}
-                      size={200}
-                      label="Quiz score"
-                      sublabel={
-                        result.graded_questions > 0
-                          ? `${result.correct_count}/${result.graded_questions} correct`
-                          : "no auto-graded questions"
-                      }
-                    />
-                  </div>
-
-                  <Figures
-                    className="mt-10 justify-center"
-                    items={[
-                      { label: "Correct", value: result.correct_count, tone: TONE_TEXT.great },
-                      { label: "Incorrect", value: incorrectCount, tone: TONE_TEXT.low },
-                      { label: "To self-check", value: writtenCount },
-                    ]}
-                  />
-
-                  <div className="relative mt-8 flex flex-col justify-center gap-3 sm:flex-row">
-                    <TactileButton variant="secondary" icon={RotateCcw} onClick={handleRetake}>
-                      {quiz.is_exam ? "Retake exam" : "Retake quiz"}
-                    </TactileButton>
-                    <TactileButton icon={ArrowRight} onClick={() => navigate(`/subjects/${subjectId}`)}>
-                      Back to subject
-                    </TactileButton>
-                  </div>
-                </m.section>
+                {practiseError && <Alert className="mt-5">{practiseError}</Alert>}
 
                 {saveError && (
                   <Alert className="mt-5">{saveError}</Alert>
@@ -850,7 +868,7 @@ function QuizAttempt() {
                   initial="hidden"
                   animate="visible"
                   variants={{ visible: { transition: { staggerChildren: 0.05 } } }}
-                  className="mt-6 space-y-4"
+                  className="open-list mt-6"
                 >
                   {reviewed.filter((entry) => reviewFilter === "all" || entry.status === reviewFilter).map(({ item, number, breakdown, status }) => {
                     const { label: statusLabel, icon: StatusIcon, badge, text: statusText } = STATUS[status];
@@ -863,7 +881,7 @@ function QuizAttempt() {
                           hidden: { opacity: 0, y: 20 },
                           visible: { opacity: 1, y: 0, transition: { type: "spring", stiffness: 160, damping: 20 } },
                         }}
-                        className="panel p-5 sm:p-7"
+                        className="py-7 sm:py-8"
                       >
                         <div className="flex items-center justify-between gap-3">
                           <div className="flex min-w-0 items-center gap-3">
@@ -939,7 +957,7 @@ function QuizAttempt() {
                               </p>
                             </div>
                             <div className="text-base">
-                              <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">Model answer</p>
+                              <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Model answer</p>
                               <MarkdownContent content={breakdown.correct_answer} className="mt-1.5" />
                             </div>
                           </div>
@@ -964,8 +982,21 @@ function QuizAttempt() {
 
       </PageBody>
 
+      <WritingScene
+        open={practising !== null}
+        title="Writing your practice quiz"
+        detail={`Five questions on ${practising}.`}
+      />
+
     </div>
   );
+}
+
+// One quiz can lead straight to another, which starts from a clean slate
+function QuizAttempt() {
+  const { quizId } = useParams();
+
+  return <QuizSession key={quizId} />;
 }
 
 export default QuizAttempt;

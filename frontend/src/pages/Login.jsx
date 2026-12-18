@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useOutletContext } from "react-router-dom";
+import { useLocation, useNavigate, useOutletContext } from "react-router-dom";
 import { ArrowRight, Lock, Mail } from "lucide-react";
 
 import { loginUser } from "../api/api";
@@ -8,10 +8,15 @@ import FormError from "../components/auth/FormError";
 import Alert from "../components/ui/Alert";
 import TactileButton from "../components/ui/TactileButton";
 import { celebrate } from "../lib/celebrate";
-import { clearSessionNotice, readSessionNotice } from "../lib/session";
+import { clearSessionNotice, readSessionNotice, returnPath } from "../lib/session";
+import { usePageTitle } from "../lib/usePageTitle";
 
 function Login() {
   const navigate = useNavigate();
+  const location = useLocation();
+
+  usePageTitle("Sign in");
+
   // Tells the 3D scene behind the card how things are going
   const signal = useOutletContext();
 
@@ -57,8 +62,8 @@ function Login() {
       signal("success");
       await celebrate();
 
-      // Go to dashboard
-      navigate("/dashboard");
+      // Back to the page they asked for, or the dashboard
+      navigate(returnPath(location), { replace: true });
     } catch (err) {
       signal("error");
       setError(

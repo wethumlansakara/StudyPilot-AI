@@ -13,6 +13,7 @@ import {
   GITHUB_URL,
   LINKEDIN_URL,
 } from "../config/profile";
+import { usePageTitle } from "../lib/usePageTitle";
 
 const PROFILES = [
   { icon: LinkedinIcon, label: "LinkedIn", value: AUTHOR_NAME, href: LINKEDIN_URL },
@@ -20,6 +21,8 @@ const PROFILES = [
 ];
 
 function Contact() {
+  usePageTitle("Contact");
+
   return (
     <>
       <PublicHero

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, Volume2, VolumeX } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 
 import { startIntroScene } from "./cinematic/introScene";
 import {
@@ -12,26 +12,9 @@ import {
 } from "../lib/intro";
 import "./IntroSplash.css";
 
-// Put a video at frontend/public/intro.mp4 and it replaces the drawn intro
-const VIDEO_URL = "/intro.mp4";
-
 const MOTION_MS = 5400;
 const STILL_MS = 1300;
 const DISSOLVE_MS = 900;
-// A video that hasn't started by now gives way to the drawn intro
-const VIDEO_PATIENCE_MS = 5000;
-
-// The dev server answers unknown paths with index.html, so the status
-// alone doesn't prove there is a video.
-async function hasVideo(signal) {
-  try {
-    const response = await fetch(VIDEO_URL, { method: "HEAD", signal });
-
-    return response.ok && (response.headers.get("content-type") || "").startsWith("video/");
-  } catch {
-    return false;
-  }
-}
 
 function Letters({ text, from, className = "" }) {
   return (
@@ -70,7 +53,7 @@ function Emblem({ ref }) {
   );
 }
 
-// The drawn intro: dust becomes the emblem, then the words land
+// Dust becomes the emblem, then the words land
 function MotionStage({ leaving, still }) {
   const canvasRef = useRef(null);
   const emblemRef = useRef(null);
@@ -110,56 +93,12 @@ function MotionStage({ leaving, still }) {
   );
 }
 
-function VideoStage({ onEnded, onFail }) {
-  const videoRef = useRef(null);
-  const [muted, setMuted] = useState(true);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    const timer = setTimeout(() => {
-      if (video.currentTime === 0) {
-        onFail();
-      }
-    }, VIDEO_PATIENCE_MS);
-
-    return () => clearTimeout(timer);
-  }, [onFail]);
-
-  const SoundIcon = muted ? VolumeX : Volume2;
-
-  return (
-    <>
-      <video
-        ref={videoRef}
-        src={VIDEO_URL}
-        autoPlay
-        muted={muted}
-        playsInline
-        preload="auto"
-        onEnded={onEnded}
-        onError={onFail}
-        className="absolute inset-0 h-full w-full object-cover"
-      />
-      <button
-        type="button"
-        onClick={() => setMuted((current) => !current)}
-        aria-label={muted ? "Turn sound on" : "Turn sound off"}
-        className="intro-control left-5 w-12 justify-center sm:left-8"
-      >
-        <SoundIcon size={20} />
-      </button>
-    </>
-  );
-}
-
 function Intro() {
   const skipRef = useRef(null);
-  // "checking" | "video" | "motion" | "still"
-  const [mode, setMode] = useState(() => (prefersReducedMotion() ? "still" : "checking"));
+  const [still] = useState(prefersReducedMotion);
   const [leaving, setLeaving] = useState(false);
 
   const leave = useCallback(() => setLeaving(true), []);
-  const showDrawnIntro = useCallback(() => setMode("motion"), []);
 
   useEffect(() => {
     const page = document.documentElement;
@@ -183,26 +122,10 @@ function Intro() {
   }, [leave]);
 
   useEffect(() => {
-    if (mode === "checking") {
-      const request = new AbortController();
-
-      hasVideo(request.signal).then((found) => {
-        if (!request.signal.aborted) {
-          setMode(found ? "video" : "motion");
-        }
-      });
-
-      return () => request.abort();
-    }
-
-    if (mode === "video") {
-      return undefined;
-    }
-
-    const timer = setTimeout(leave, mode === "still" ? STILL_MS : MOTION_MS);
+    const timer = setTimeout(leave, still ? STILL_MS : MOTION_MS);
 
     return () => clearTimeout(timer);
-  }, [mode, leave]);
+  }, [still, leave]);
 
   useEffect(() => {
     if (!leaving) {
@@ -221,12 +144,11 @@ function Intro() {
       aria-modal="true"
       aria-label="StudyPilot AI. Read less. Master more."
       data-leaving={leaving || undefined}
-      data-mode={mode}
+      data-still={still || undefined}
       className="intro"
       style={{ "--dissolve": `${DISSOLVE_MS}ms` }}
     >
-      {mode === "video" && <VideoStage onEnded={leave} onFail={showDrawnIntro} />}
-      {(mode === "motion" || mode === "still") && <MotionStage leaving={leaving} still={mode === "still"} />}
+      <MotionStage leaving={leaving} still={still} />
 
       <button ref={skipRef} type="button" onClick={leave} className="intro-control right-5 gap-2 px-5 sm:right-8">
         Skip Intro

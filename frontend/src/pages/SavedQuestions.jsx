@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AnimatePresence, m } from "framer-motion";
 import {
@@ -12,7 +12,8 @@ import {
   Trash2,
 } from "lucide-react";
 
-import { deleteSavedQuestion, getSavedQuestions } from "../api/api";
+import { deleteSavedQuestion } from "../api/api";
+import { updateList, useSavedQuestions } from "../api/queries";
 import CitationViewer from "../components/CitationViewer";
 import EmptyState from "../components/EmptyState";
 import MarkdownContent from "../components/MarkdownContent";
@@ -24,6 +25,7 @@ import FilterPill from "../components/ui/FilterPill";
 import IconButton from "../components/ui/IconButton";
 import SearchField from "../components/ui/SearchField";
 import Segmented from "../components/ui/Segmented";
+import { Loading, SavedSkeleton } from "../components/ui/Skeletons";
 import { formatDate, subjectAccent } from "../components/ui/helpers";
 import { confirmAction } from "../lib/confirm";
 
@@ -35,11 +37,12 @@ const SOURCES = {
 // Sentinel filter value for bookmarks that aren't linked to a subject
 const NO_SUBJECT = "none";
 
+const NO_ITEMS = [];
+
 function SavedQuestions() {
   const navigate = useNavigate();
 
-  const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { data: items = NO_ITEMS, isPending: loading, isLoadingError, error: loadError, refetch } = useSavedQuestions();
   const [error, setError] = useState("");
 
   const [sourceFilter, setSourceFilter] = useState("all");
@@ -51,27 +54,6 @@ function SavedQuestions() {
   // Cited page open in the side viewer
   const [viewing, setViewing] = useState(null);
   const closeViewer = useCallback(() => setViewing(null), []);
-
-  useEffect(() => {
-    async function loadSavedQuestions() {
-      try {
-        setError("");
-
-        const data = await getSavedQuestions();
-
-        setItems(data.saved_questions || []);
-      } catch (err) {
-        setError(
-          err.message ||
-            "Could not load saved questions."
-        );
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    loadSavedQuestions();
-  }, []);
 
   // Only offer subjects that actually have bookmarks
   const subjectOptions = useMemo(() => {
@@ -162,9 +144,7 @@ function SavedQuestions() {
 
       await deleteSavedQuestion(item.id);
 
-      setItems((current) =>
-        current.filter((entry) => entry.id !== item.id)
-      );
+      updateList("saved_questions", (current) => current.filter((entry) => entry.id !== item.id));
     } catch (err) {
       setError(
         err.message ||
@@ -191,14 +171,14 @@ function SavedQuestions() {
         key={item.id}
         layout="position"
         exit={{ opacity: 0, x: -60, transition: { duration: 0.22 } }}
-        className="panel"
+        className="open-row"
       >
-        <div className="flex items-start gap-1 pr-2 sm:pr-3">
+        <div className="flex items-start gap-1">
           <button
             type="button"
             onClick={() => toggleExpanded(item.id)}
             aria-expanded={expanded}
-            className="group flex min-w-0 flex-1 items-start gap-4 rounded-[1.25rem] py-5 pl-4 text-left sm:pl-6"
+            className="group flex min-w-0 flex-1 items-start gap-4 rounded-xl py-5 text-left"
           >
             <span className="min-w-0 flex-1">
               <span className={`block break-words font-display text-lg font-bold leading-snug sm:text-xl ${expanded ? "" : "line-clamp-2"}`}>
@@ -248,7 +228,7 @@ function SavedQuestions() {
               transition={{ type: "spring", stiffness: 300, damping: 34 }}
               className="overflow-hidden"
             >
-              <div className="border-t border-border px-4 pb-3 pt-5 sm:px-6">
+              <div className="pb-5 pt-1">
                 <MarkdownContent content={item.answer} className="max-w-[72ch]" />
 
                 {item.citations?.length > 0 && (
@@ -259,7 +239,7 @@ function SavedQuestions() {
                         type="button"
                         onClick={() => setViewing(citation)}
                         disabled={!citation.document_id}
-                        className="inline-flex h-9 max-w-full items-center gap-2 rounded-full bg-marker px-3.5 text-sm font-semibold text-ink transition hover:shadow-[0_0_0_4px_rgb(255_221_74/0.35)] disabled:pointer-events-none"
+                        className="inline-flex h-11 max-w-full items-center gap-2 rounded-full bg-marker px-3.5 text-sm font-semibold text-ink transition hover:shadow-[0_0_0_4px_rgb(255_221_74/0.35)] disabled:pointer-events-none"
                       >
                         <FileText size={15} className="shrink-0" />
                         <span className="truncate">{citation.filename}</span>
@@ -292,19 +272,18 @@ function SavedQuestions() {
         {error && <Alert className="mb-6">{error}</Alert>}
 
         {loading ? (
-          <div className="space-y-3" aria-busy="true">
-            <div className="skeleton h-12" />
-            {[0, 1, 2].map((index) => (
-              <div key={index} className="skeleton h-26" />
-            ))}
-          </div>
+          <Loading label="Loading your saved questions">
+            <SavedSkeleton />
+          </Loading>
+        ) : isLoadingError ? (
+          <Alert onRetry={refetch}>{loadError.message || "Could not load saved questions."}</Alert>
         ) : items.length === 0 ? (
           <EmptyState
             icon={Bookmark}
             title="No saved questions yet"
             description="Use Save on an AI answer, or on a quiz question after you submit, and it will appear here."
             actionLabel="Ask the AI tutor"
-            onAction={() => navigate("/ai-assistant")}
+            onAction={() => navigate("/ai-assistant", { viewTransition: true })}
           />
         ) : (
           <>
@@ -367,14 +346,14 @@ function SavedQuestions() {
                   <button
                     type="button"
                     onClick={() => setExpandedIds(allShown ? new Set() : new Set(filteredItems.map((item) => item.id)))}
-                    className="flex h-10 items-center gap-2 rounded-full px-3.5 font-semibold text-foreground-soft transition-colors hover:bg-foreground/7 hover:text-foreground"
+                    className="flex h-11 items-center gap-2 rounded-full px-3.5 font-semibold text-foreground-soft transition-colors hover:bg-foreground/7 hover:text-foreground"
                   >
                     {allShown ? <EyeOff size={17} /> : <Eye size={17} />}
                     {allShown ? "Hide answers" : "Show all answers"}
                   </button>
                 </div>
 
-                <ul className="space-y-3">
+                <ul className="open-list">
                   <AnimatePresence initial={false}>{filteredItems.map(renderItem)}</AnimatePresence>
                 </ul>
               </>

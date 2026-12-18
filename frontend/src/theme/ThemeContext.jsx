@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 
 import { ThemeContext } from "./themeStore";
 
+// The browser's own bars, matching the top of the page
+const BAR_COLOR = { light: "#ffffff", dark: "#0b142b" };
+
 function getInitialTheme() {
   const stored = localStorage.getItem("theme");
 
@@ -28,6 +31,7 @@ export function ThemeProvider({ children }) {
       root.classList.remove("dark");
     }
 
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", BAR_COLOR[theme]);
     localStorage.setItem("theme", theme);
   }, [theme]);
 

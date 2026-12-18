@@ -12,6 +12,7 @@ import {
 } from "three";
 import { ConvexGeometry } from "three/addons/geometries/ConvexGeometry.js";
 
+import FirstFrame from "../three/FirstFrame";
 import { buildSparks, LAYER, sparkUniforms } from "../three/particles";
 import { FOG_FRAGMENT, FOG_VERTEX, PLANE_VERTEX, SOFT_FRAGMENT } from "../three/shaders";
 import SparkLayer from "../three/SparkLayer";
@@ -442,8 +443,8 @@ function AuthScene3D({ mode, dark, paused, onReady }) {
       }}
       // While the intro covers the page, draw only what's needed
       frameloop={paused ? "demand" : "always"}
-      onCreated={onReady}
     >
+      <FirstFrame onReady={onReady} />
       {/* Only a device that really struggles trades sharpness for speed */}
       <PerformanceMonitor bounds={() => [24, 50]} onDecline={() => setSharpness((current) => Math.max(1, current - 0.5))} />
       <directionalLight position={[-3, 5, 6]} intensity={1.6} />

@@ -18,7 +18,7 @@ function ThemeToggle() {
       aria-label={label}
       title={label}
       whileTap={{ scale: 0.88 }}
-      className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full transition-colors hover:bg-current/10"
+      className="group/toggle relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full transition-[background-color,box-shadow] duration-200 hover:bg-current/10 hover:shadow-[inset_0_0_0_1px_color-mix(in_srgb,currentColor_22%,transparent)]"
     >
       <AnimatePresence mode="wait" initial={false}>
         <m.span
@@ -30,9 +30,9 @@ function ThemeToggle() {
           className="flex"
         >
           {theme === "dark" ? (
-            <Sun size={18} />
+            <Sun size={18} className="transition-transform duration-500 group-hover/toggle:rotate-90" />
           ) : (
-            <Moon size={18} />
+            <Moon size={18} className="transition-transform duration-500 group-hover/toggle:-rotate-20" />
           )}
         </m.span>
       </AnimatePresence>

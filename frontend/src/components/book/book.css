@@ -1,0 +1,249 @@
+/* The textbook on the landing page. Everything in it is sized in em, so one
+   font size scales the whole book to the space there is. */
+
+.book-show {
+  --paper: #fdfcf8;
+  --paper-shade: #ece8dc;
+  --paper-edge: #d9d3c3;
+  --print: #1b2747;
+  --print-soft: #4d5872;
+  --print-line: #dcdacf;
+  --cover-top: #3b72ff;
+  --cover-mid: #2257f0;
+  --cover-low: #1638a3;
+  --cover-rim: rgb(255 255 255 / 0.3);
+  --board: #1a45c8;
+
+  background: linear-gradient(var(--color-page), var(--color-rail));
+}
+
+.dark .book-show {
+  --paper: #131a2e;
+  --paper-shade: #0c1222;
+  --paper-edge: #2a3554;
+  --print: #e8eeff;
+  --print-soft: #a9b6d6;
+  --print-line: #27314f;
+  --cover-top: #3c6ef2;
+  --cover-mid: #1f4bd0;
+  --cover-low: #12307f;
+  --cover-rim: rgb(165 195 255 / 0.65);
+  --board: #1a3fae;
+}
+
+.book-glow {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(34rem 26rem at 28% 58%, rgb(172 220 255 / 0.55), transparent 72%),
+    radial-gradient(34rem 26rem at 74% 50%, rgb(214 203 255 / 0.55), transparent 72%);
+}
+
+.dark .book-glow {
+  background:
+    radial-gradient(36rem 26rem at 28% 58%, rgb(30 84 214 / 0.3), transparent 72%),
+    radial-gradient(32rem 22rem at 74% 52%, rgb(190 140 30 / 0.13), transparent 72%);
+}
+
+/* The open book: two pages of 21em by 28em */
+.book-stage {
+  position: relative;
+  width: 42em;
+  height: 28em;
+  flex-shrink: 0;
+  font-size: min(1rem, 2.1vw, 1.65dvh);
+  perspective: 130em;
+}
+
+@media (max-width: 40rem) {
+  .book-stage {
+    font-size: min(2.18vw, 1.8dvh);
+  }
+}
+
+/* Its left edge is the spine, in the middle of the stage */
+.book {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 21em;
+  height: 28em;
+  transform-style: preserve-3d;
+}
+
+.book-shadow {
+  position: absolute;
+  inset: auto -2em -4.5em;
+  height: 10em;
+  background: radial-gradient(closest-side, rgb(94 62 22 / 0.34), rgb(94 62 22 / 0.12) 55%, transparent);
+}
+
+.dark .book-shadow {
+  background: radial-gradient(closest-side, rgb(0 0 0 / 0.75), rgb(0 0 0 / 0.35) 55%, transparent);
+}
+
+/* ---------- Boards, spine and page edges ---------- */
+
+.book-back {
+  position: absolute;
+  inset: -0.45em -0.45em -0.45em 0;
+  border-radius: 0 0.6em 0.6em 0;
+  background: var(--board);
+  transform: translateZ(-1.9em);
+}
+
+.book-spine {
+  position: absolute;
+  left: 0;
+  top: -0.45em;
+  width: 1.9em;
+  height: 28.9em;
+  background: linear-gradient(90deg, var(--cover-low), var(--cover-mid) 45%, var(--cover-low));
+  box-shadow: inset 0 3em 0 -2.85em var(--cover-rim);
+  transform: rotateY(90deg);
+  transform-origin: left;
+}
+
+.book-side,
+.book-foot {
+  position: absolute;
+  background-color: var(--paper-shade);
+}
+
+.book-side {
+  left: 100%;
+  top: 0;
+  width: 1.8em;
+  height: 100%;
+  background-image: repeating-linear-gradient(90deg, var(--paper-edge) 0 1px, transparent 1px 3px);
+  transform: rotateY(90deg);
+  transform-origin: left;
+}
+
+.book-foot {
+  left: 0;
+  top: 100%;
+  width: 100%;
+  height: 1.8em;
+  background-image: repeating-linear-gradient(var(--paper-edge) 0 1px, transparent 1px 3px);
+  transform: rotateX(-90deg);
+  transform-origin: top;
+}
+
+/* ---------- Leaves ---------- */
+
+/* Turns about the spine, with a page on each side */
+.book-leaf {
+  position: absolute;
+  inset: 0;
+  transform-style: preserve-3d;
+  transform-origin: left;
+}
+
+.book-face {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  backface-visibility: hidden;
+}
+
+.book-face-back {
+  transform: rotateY(180deg);
+}
+
+.book-cover-face {
+  inset: -0.45em -0.45em -0.45em 0;
+  border-radius: 0 0.6em 0.6em 0;
+}
+
+.book-cover-front {
+  color: #ffffff;
+  background:
+    linear-gradient(90deg, rgb(0 0 0 / 0.28), transparent 3%, rgb(255 255 255 / 0.16) 5%, rgb(0 0 0 / 0.12) 7%, transparent 11%),
+    linear-gradient(150deg, var(--cover-top), var(--cover-mid) 45%, var(--cover-low));
+  box-shadow: inset 0 0 0 1px var(--cover-rim);
+}
+
+.book-cover-inside {
+  border-radius: 0.6em 0 0 0.6em;
+  background: var(--board);
+  box-shadow: inset 0 0 0 1px var(--cover-rim);
+}
+
+/* ---------- Paper ---------- */
+
+.book-page {
+  position: absolute;
+  inset: 0;
+  padding: 2.4em 2.2em;
+  color: var(--print);
+  background: var(--paper);
+}
+
+/* The page curves down into the spine, and you see the edges of the others */
+.book-page-right {
+  border-radius: 0 0.25em 0.25em 0;
+  background: linear-gradient(90deg, var(--paper-shade), var(--paper) 14%);
+  box-shadow: inset -1px 0 0 var(--paper-edge);
+}
+
+.book-page-left {
+  border-radius: 0.25em 0 0 0.25em;
+  background: linear-gradient(270deg, var(--paper-shade), var(--paper) 14%);
+  box-shadow: inset 1px 0 0 var(--paper-edge), inset 3px 0 0 var(--paper), inset 4px 0 0 var(--paper-edge);
+}
+
+.book-cover-inside .book-page {
+  inset: 0.45em 0 0.45em 0.45em;
+}
+
+.book-print {
+  height: 0.5em;
+  border-radius: 1em;
+  background: var(--print-line);
+}
+
+.book-mark {
+  position: absolute;
+  inset: -0.15em -0.3em;
+  border-radius: 0.2em;
+  background: var(--color-marker);
+  transform-origin: left;
+}
+
+/* A page darkens as it lifts away from the light */
+.book-shade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, rgb(12 18 40 / 0.5), rgb(12 18 40 / 0.16));
+}
+
+/* ---------- What floats over the book ---------- */
+
+.book-card {
+  border: 1px solid rgb(28 50 120 / 0.14);
+  border-radius: 1.5rem;
+  background: linear-gradient(rgb(255 255 255 / 0.95), rgb(248 251 255 / 0.86));
+  backdrop-filter: blur(16px);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 2px 6px rgb(28 50 120 / 0.08),
+    0 30px 60px -22px rgb(28 50 120 / 0.45);
+}
+
+.dark .book-card {
+  border-color: rgb(165 188 255 / 0.24);
+  background: linear-gradient(rgb(31 45 84 / 0.96), rgb(17 27 56 / 0.92));
+  box-shadow:
+    inset 0 1px 0 rgb(200 218 255 / 0.2),
+    0 30px 60px -20px rgb(0 0 0 / 0.85);
+}
+
+.book-cite-glow {
+  position: absolute;
+  inset: -0.6rem;
+  border-radius: 999px;
+  background: radial-gradient(closest-side, rgb(255 200 40 / 0.75), transparent);
+}

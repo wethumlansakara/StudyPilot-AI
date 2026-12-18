@@ -8,7 +8,7 @@ function FilterPill({ active, onClick, layoutId, dot, children, count }) {
       type="button"
       onClick={onClick}
       aria-pressed={active}
-      className={`relative flex h-10 shrink-0 items-center whitespace-nowrap rounded-full border px-4 text-[15px] font-semibold transition-colors ${
+      className={`relative flex h-11 shrink-0 items-center whitespace-nowrap rounded-full border px-4 text-[15px] font-semibold transition-colors ${
         active
           ? "border-transparent text-white"
           : "border-border bg-surface text-foreground-soft hover:border-brand-400 hover:text-foreground"

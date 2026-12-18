@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useOutletContext, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
 import { AnimatePresence, m } from "framer-motion";
 import { BookOpen, FileText, Layers, Pencil, Plus, Tag, Target, Trash2, X } from "lucide-react";
 
@@ -8,7 +8,7 @@ import {
   deleteSubject,
   updateSubject,
 } from "../api/api";
-import { refreshStudyData } from "../api/queries";
+import { refreshStudyData, updateList } from "../api/queries";
 import EmptyState from "../components/EmptyState";
 import PageBody from "../components/PageBody";
 import PageHeader from "../components/PageHeader";
@@ -18,10 +18,11 @@ import IconButton from "../components/ui/IconButton";
 import Kbd from "../components/ui/Kbd";
 import PathBar from "../components/ui/PathBar";
 import SearchField from "../components/ui/SearchField";
+import { Loading, RowsSkeleton } from "../components/ui/Skeletons";
 import SubjectBadge from "../components/ui/SubjectBadge";
 import TactileButton from "../components/ui/TactileButton";
 import TextField from "../components/ui/TextField";
-import { isTypingTarget, plural, scoreTone, subjectAccent, TONE_TEXT } from "../components/ui/helpers";
+import { isTypingTarget, plural, scoreTone, subjectStyle, TONE_TEXT } from "../components/ui/helpers";
 import { confirmAction } from "../lib/confirm";
 
 // Create / edit dialog. `subject` is null when creating.
@@ -125,44 +126,44 @@ function SubjectModal({ subject, onClose, onSaved }) {
   );
 }
 
-function SubjectCard({ subject, path, score, counts, deleting, onEdit, onDelete }) {
+const ROW_GRID =
+  "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-5 md:grid-cols-[minmax(0,1fr)_15rem_auto] md:gap-x-8";
+
+// Straight on the page: the whole row opens the subject
+function SubjectRow({ subject, path, score, counts, deleting, onEdit, onDelete }) {
   return (
     <article
-      className={`panel panel-link relative flex h-full flex-col p-5 sm:p-6 ${deleting ? "opacity-50" : ""}`}
-      style={{ "--accent": subjectAccent(subject.id).hex }}
+      className={`${ROW_GRID} open-row py-6 ${deleting ? "opacity-50" : ""}`}
+      style={subjectStyle(subject.id)}
     >
-      <div className="flex items-start justify-between">
+      <div className="flex min-w-0 items-start gap-4 sm:gap-5">
         <SubjectBadge subject={subject} />
 
-        <div className="relative z-10 -mr-2 -mt-1 flex">
-          <IconButton icon={Pencil} size={17} label={`Edit ${subject.name}`} onClick={onEdit} />
-          <IconButton icon={Trash2} size={17} tone="danger" label={`Delete ${subject.name}`} onClick={onDelete} disabled={deleting} />
+        <div className="min-w-0">
+          <h2 className="text-xl font-bold leading-snug">
+            <Link
+              to={`/subjects/${subject.id}`}
+              viewTransition
+              className="line-clamp-2 break-words after:absolute after:inset-0"
+            >
+              {subject.name}
+            </Link>
+          </h2>
+          {subject.description && <p className="mt-0.5 line-clamp-2 text-foreground-soft">{subject.description}</p>}
+
+          <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[15px] text-foreground-soft">
+            {counts.map(({ icon: Icon, text }) => (
+              <li key={text} className="flex items-center gap-1.5">
+                <Icon size={16} className="text-muted-foreground" />
+                {text}
+              </li>
+            ))}
+          </ul>
         </div>
       </div>
 
-      <h2 className="mt-5 text-xl font-bold leading-snug">
-        {/* Stretched link: the whole card opens the subject */}
-        <Link
-          to={`/subjects/${subject.id}`}
-          viewTransition
-          className="line-clamp-2 break-words after:absolute after:inset-0 after:rounded-[1.25rem]"
-        >
-          {subject.name}
-        </Link>
-      </h2>
-      {subject.description && <p className="mt-1 line-clamp-2 text-foreground-soft">{subject.description}</p>}
-
-      <ul className="mb-6 mt-4 flex flex-wrap gap-x-4 gap-y-1 text-[15px] text-foreground-soft">
-        {counts.map(({ icon: Icon, text }) => (
-          <li key={text} className="flex items-center gap-1.5">
-            <Icon size={16} className="text-muted-foreground" />
-            {text}
-          </li>
-        ))}
-      </ul>
-
       {path && (
-        <div className="mt-auto">
+        <div className="max-md:order-last max-md:col-span-2">
           <p className="mb-2.5 flex items-baseline justify-between gap-3 text-[15px]">
             <span className="truncate font-semibold">{path.next ? path.next.nextTitle : "Path complete"}</span>
             {score !== null && (
@@ -172,13 +173,17 @@ function SubjectCard({ subject, path, score, counts, deleting, onEdit, onDelete 
           <PathBar path={path} />
         </div>
       )}
+
+      <div className="relative z-10 -mr-2 flex max-md:self-start md:col-start-3">
+        <IconButton icon={Pencil} size={17} label={`Edit ${subject.name}`} onClick={onEdit} />
+        <IconButton icon={Trash2} size={17} tone="danger" label={`Delete ${subject.name}`} onClick={onDelete} disabled={deleting} />
+      </div>
     </article>
   );
 }
 
-const GRID = "grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-2 xl:grid-cols-3";
-
 function Subjects() {
+  const navigate = useNavigate();
   const study = useOutletContext();
   const { subjects, documents, quizzes, decks, pathBySubject, progress, loading } = study;
 
@@ -231,9 +236,22 @@ function Subjects() {
     setSearchParams({}, { replace: true });
   }
 
-  function handleSaved() {
-    closeModal();
+  async function handleSaved(subject, edited) {
+    if (!edited) {
+      updateList("subjects", (current) => [subject, ...current]);
+    }
+
     refreshStudyData();
+
+    if (edited) {
+      closeModal();
+      return;
+    }
+
+    // Straight to where its first PDF goes. Back returns to this list, not
+    // to the form.
+    await navigate("/subjects", { replace: true });
+    navigate(`/subjects/${subject.id}?tab=documents`, { viewTransition: true });
   }
 
   async function handleDeleteSubject(subject) {
@@ -301,7 +319,11 @@ function Subjects() {
       />
 
       <PageBody>
-        {error && <Alert className="mb-6">{error}</Alert>}
+        {error && (
+          <Alert onRetry={study.error && !actionError ? refreshStudyData : undefined} className="mb-6">
+            {error}
+          </Alert>
+        )}
 
         {subjects.length > 0 && (
           <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -316,12 +338,10 @@ function Subjects() {
         )}
 
         {loading ? (
-          <div className={GRID} aria-busy="true">
-            {[0, 1, 2].map((index) => (
-              <div key={index} className="skeleton h-64 rounded-3xl" />
-            ))}
-          </div>
-        ) : subjects.length === 0 ? (
+          <Loading label="Loading your subjects">
+            <RowsSkeleton lead="h-13 w-13 rounded-2xl" />
+          </Loading>
+        ) : study.error ? null : subjects.length === 0 ? (
           <EmptyState
             icon={BookOpen}
             title="No subjects yet"
@@ -337,18 +357,18 @@ function Subjects() {
             </button>
           </div>
         ) : (
-          <ul className={GRID}>
+          <ul className="open-list">
             <AnimatePresence initial={false} mode="popLayout">
               {visibleSubjects.map((subject) => (
                 <m.li
                   key={subject.id}
                   layout="position"
-                  initial={{ opacity: 0, scale: 0.94 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.18 } }}
+                  initial={{ opacity: 0, y: 14 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, x: -60, transition: { duration: 0.18 } }}
                   transition={{ type: "spring", stiffness: 320, damping: 30 }}
                 >
-                  <SubjectCard
+                  <SubjectRow
                     subject={subject}
                     path={pathBySubject[subject.id]}
                     score={scoreBySubject[subject.id] ?? null}
@@ -367,9 +387,9 @@ function Subjects() {
                   type="button"
                   onClick={openNew}
                   aria-keyshortcuts="n"
-                  className="group flex h-full min-h-40 w-full flex-col items-center justify-center gap-3 rounded-[1.25rem] border-2 border-dashed border-border text-lg font-semibold text-foreground-soft transition-colors hover:border-brand-400 hover:bg-surface hover:text-foreground"
+                  className="open-row group flex w-full items-center gap-4 py-6 text-lg font-semibold text-foreground-soft transition-colors hover:text-foreground sm:gap-5"
                 >
-                  <span className="flex h-12 w-12 items-center justify-center rounded-full bg-foreground/7 transition-colors group-hover:bg-primary group-hover:text-white">
+                  <span className="flex h-13 w-13 items-center justify-center rounded-2xl bg-foreground/7 transition-colors group-hover:bg-primary group-hover:text-white">
                     <Plus size={22} />
                   </span>
                   <span className="flex items-center gap-2.5">

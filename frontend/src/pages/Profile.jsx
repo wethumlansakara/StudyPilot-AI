@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState } from "react";
+import { useNavigate, useOutletContext } from "react-router-dom";
 import { AnimatePresence, m } from "framer-motion";
 import { CalendarDays, KeyRound, Layers, Mail, RotateCcw, ShieldCheck, Target, Trash2, User } from "lucide-react";
 
-import { deleteMyAccount, getCurrentUser, getProgress } from "../api/api";
+import { deleteMyAccount } from "../api/api";
+import { refreshStudyData } from "../api/queries";
 import PageBody from "../components/PageBody";
 import PageHeader from "../components/PageHeader";
 import Alert from "../components/ui/Alert";
+import { Loading, RowsSkeleton, TilesSkeleton } from "../components/ui/Skeletons";
 import StatTiles from "../components/ui/StatTiles";
 import TactileButton from "../components/ui/TactileButton";
 import TextField from "../components/ui/TextField";
@@ -15,40 +17,14 @@ import { formatDate, initials } from "../components/ui/helpers";
 function Profile() {
   const navigate = useNavigate();
 
-  const [user, setUser] = useState(null);
-  const [overview, setOverview] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  // Study stats are a bonus: the profile still works without them
+  const { user, progress, error: loadError } = useOutletContext();
+  const overview = progress?.overview;
 
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deletePassword, setDeletePassword] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
-
-  useEffect(() => {
-    async function loadUser() {
-      try {
-        setError("");
-
-        const data = await getCurrentUser();
-
-        setUser(data);
-      } catch (err) {
-        setError(
-          err.message || "Could not load your profile."
-        );
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    loadUser();
-
-    // Study stats are a bonus: the profile still works without them
-    getProgress()
-      .then((progress) => setOverview(progress.overview || null))
-      .catch(() => {});
-  }, []);
 
   function cancelDelete() {
     setShowDeleteConfirm(false);
@@ -108,22 +84,24 @@ function Profile() {
           )
         }
         title={user?.name || "Your account"}
+        tabTitle="Profile"
         description={user && `Learning with StudyPilot since ${formatDate(user.created_at)}`}
       />
 
       <PageBody width="max-w-5xl">
-        {loading ? (
-          <div className="space-y-5" aria-busy="true">
-            <div className="skeleton h-32" />
-            <div className="skeleton h-64" />
-          </div>
-        ) : error ? (
-          <Alert>{error}</Alert>
+        {user ? null : loadError ? (
+          <Alert onRetry={refreshStudyData}>{loadError.message || "Could not load your profile."}</Alert>
         ) : (
-          <div className="space-y-5">
+          <Loading label="Loading your profile">
+            <TilesSkeleton count={3} />
+            <RowsSkeleton rows={4} buttons={0} className="mt-12" />
+          </Loading>
+        )}
+
+        {user && (
+          <div className="space-y-12">
             {overview && (
               <StatTiles
-                className="lg:grid-cols-3! max-sm:[&>:last-child]:col-span-2 sm:grid-cols-3"
                 items={[
                   { label: "Average score", icon: Target, value: averageScore, suffix: "%", caption: "Across graded quizzes" },
                   { label: "Quiz attempts", icon: RotateCcw, value: Number(overview.total_quiz_attempts), caption: "Since you joined" },
@@ -132,9 +110,9 @@ function Profile() {
               />
             )}
 
-            <section className="panel px-5 py-5 sm:px-7 sm:py-6">
+            <section>
               <h2 className="text-xl font-bold">Account details</h2>
-              <dl className="mt-2 divide-y divide-border">
+              <dl className="open-list mt-4">
                 {details.map(({ icon: Icon, label, value }) => (
                   <div key={label} className="grid grid-cols-1 gap-x-4 gap-y-1 py-4 sm:grid-cols-[13rem_1fr] sm:items-center">
                     <dt className="flex items-center gap-3 text-foreground-soft">
@@ -147,7 +125,7 @@ function Profile() {
               </dl>
             </section>
 
-            <section className="panel border-rose-500/40! p-5 sm:p-7">
+            <section className="border-t border-rose-500/45 pt-8">
               <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <h2 className="text-xl font-bold">Delete account</h2>

@@ -16,6 +16,11 @@ export function expireSession() {
   window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
 }
 
+// The page someone was sent to the login page from, or Home
+export function returnPath(location) {
+  return location.state?.from || "/dashboard";
+}
+
 export function readSessionNotice() {
   return sessionStorage.getItem(NOTICE_KEY) || "";
 }

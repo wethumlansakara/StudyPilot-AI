@@ -1,18 +1,21 @@
 import { Fragment, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { AnimatePresence, m } from "framer-motion";
-import { ArrowRight, Check, FileText, Play, X } from "lucide-react";
+import { ArrowRight, Check, Play, X } from "lucide-react";
 
 import HeroBackdrop from "../components/cinematic/HeroBackdrop";
 import Showcase from "../components/cinematic/Showcase";
 import Footer from "../components/Footer";
 import LearningPath from "../components/LearningPath";
 import LecturePage from "../components/LecturePage";
+import ScrollBookShowcase from "../components/ScrollBookShowcase";
+import TutorDemo from "../components/TutorDemo";
 import GlowButton from "../components/ui/GlowButton";
 import Reveal from "../components/ui/Reveal";
 import TactileButton from "../components/ui/TactileButton";
 import { playIntro } from "../lib/intro";
 import { buildStudyPath } from "../lib/studyPath";
+import { usePageTitle } from "../lib/usePageTitle";
 
 const EASE = [0.22, 1, 0.36, 1];
 
@@ -153,6 +156,8 @@ const HEADLINE = ["Turn", "lecture", "PDFs", "into", "a", "course", "you", "can"
 const STAGES = buildStudyPath({}).stages;
 
 function Landing() {
+  usePageTitle("");
+
   const navigate = useNavigate();
   const [activeKey, setActiveKey] = useState("lectures");
 
@@ -199,7 +204,7 @@ function Landing() {
           </button>
         </section>
 
-        <Showcase />
+        <ScrollBookShowcase />
 
         {/* The path, ready to try */}
         <section aria-label="Try the learning path" className="border-y border-border bg-rail">
@@ -232,21 +237,11 @@ function Landing() {
           </div>
         </section>
 
+        <Showcase />
+
         {/* The tutor */}
         <section className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-x-16 gap-y-10 px-5 py-20 sm:px-8 lg:grid-cols-2 lg:py-28">
-          <Reveal className="space-y-5 lg:order-last">
-            <p className="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-sm bg-primary px-5 py-3 text-lg text-white">
-              How does a TCP connection start?
-            </p>
-            <p className="text-lg leading-relaxed sm:text-xl sm:leading-relaxed">
-              With a three-way handshake. The client sends SYN, the server
-              replies with SYN-ACK, and the client confirms with ACK.
-            </p>
-            <p className="inline-flex items-center gap-2 rounded-lg bg-marker px-3 py-1.5 font-semibold text-ink">
-              <FileText size={17} />
-              Lecture_05.pdf, page 12
-            </p>
-          </Reveal>
+          <TutorDemo />
 
           <Reveal>
             <h2 className="text-3xl font-bold leading-tight sm:text-5xl">Stuck? Ask the tutor that read your lectures.</h2>

@@ -10,7 +10,7 @@ function PathBar({ path, className = "" }) {
         <span
           key={stage.key}
           className={`h-2.5 flex-1 rounded-full ${
-            stage.done ? "bg-primary" : stage.key === path.next?.key ? "bg-marker" : "bg-step"
+            stage.done ? "bg-subject" : stage.key === path.next?.key ? "bg-marker" : "bg-step"
           }`}
         />
       ))}

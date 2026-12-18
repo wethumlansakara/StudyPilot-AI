@@ -4,6 +4,7 @@ import Footer from "../components/Footer";
 import PageBody from "../components/PageBody";
 import PublicHero from "../components/PublicHero";
 import Reveal from "../components/ui/Reveal";
+import { usePageTitle } from "../lib/usePageTitle";
 
 const HELP_ITEMS = [
   {
@@ -34,6 +35,8 @@ const HELP_ITEMS = [
 ];
 
 function About() {
+  usePageTitle("About");
+
   return (
     <>
       <PublicHero

@@ -1,0 +1,59 @@
+/* Headline numbers on the open page, a hairline between each. Two across on a
+   phone, then all in one row as soon as they fit. */
+
+.metrics {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-block: 1px solid var(--hairline);
+}
+
+.metrics > div {
+  padding: 1.25rem 1rem;
+}
+
+.metrics > div:nth-child(odd) {
+  padding-left: 0;
+}
+
+.metrics > div:nth-child(even) {
+  border-left: 1px solid var(--hairline);
+}
+
+.metrics > div:nth-child(n + 3) {
+  border-top: 1px solid var(--hairline);
+}
+
+/* An odd one out gets the whole row */
+@media (max-width: 639px) {
+  .metrics > div:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (min-width: 640px) {
+  .metrics > div {
+    padding: 1.5rem;
+  }
+
+  .metrics-3 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .metrics-3 > div:nth-child(n + 2) {
+    padding-left: 1.5rem;
+    border-top: 0;
+    border-left: 1px solid var(--hairline);
+  }
+}
+
+@media (min-width: 1024px) {
+  .metrics-4 {
+    grid-template-columns: repeat(4, 1fr);
+  }
+
+  .metrics-4 > div:nth-child(n + 2) {
+    padding-left: 1.5rem;
+    border-top: 0;
+    border-left: 1px solid var(--hairline);
+  }
+}

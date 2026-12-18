@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import { Clock } from "lucide-react";
 
+import { usePageTitle } from "../lib/usePageTitle";
 import { TONE_TEXT } from "./ui/helpers";
 
 const WARNING_SECONDS = 120;
@@ -19,10 +20,13 @@ const secondsUntil = (deadline) => Math.max(0, Math.ceil((deadline - Date.now())
 
 // Counts down to `deadline` (a Date.now() time) and calls onExpire at zero.
 // It compares clocks instead of counting ticks, so a slow or sleeping tab
-// shows the right time as soon as it wakes up.
-function ExamTimer({ deadline, totalSeconds, onExpire }) {
+// shows the right time as soon as it wakes up. The time is also in the
+// browser tab, in front of `title`.
+function ExamTimer({ title, deadline, totalSeconds, onExpire }) {
   const [remaining, setRemaining] = useState(() => secondsUntil(deadline));
   const expire = useEffectEvent(onExpire);
+
+  usePageTitle(`${formatClock(remaining)} left · ${title}`);
 
   useEffect(() => {
     function tick() {
@@ -44,7 +48,7 @@ function ExamTimer({ deadline, totalSeconds, onExpire }) {
   const runningOut = remaining <= WARNING_SECONDS;
 
   return (
-    <div className="sticky top-16 z-20 -mx-2 mb-6 rounded-b-2xl bg-page/95 px-2 pb-3 pt-3 backdrop-blur">
+    <div className="sticky top-16 z-20 -mx-2 mb-6 dock rounded-b-2xl border-x border-b px-4 pb-3 pt-3">
       <div className="flex items-center gap-4">
         <span
           role="timer"

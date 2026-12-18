@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { AnimatePresence, m, useMotionValue, useTransform } from "framer-motion";
 import {
@@ -13,17 +13,20 @@ import {
 } from "lucide-react";
 
 import { getFlashcardDeck, updateFlashcardStatus } from "../api/api";
-import { refreshStudyData } from "../api/queries";
+import { cachedItem, refreshStudyData } from "../api/queries";
 import PageBody from "../components/PageBody";
 import FocusHeader from "../components/shell/FocusHeader";
 import MarkdownContent from "../components/MarkdownContent";
 import Alert from "../components/ui/Alert";
 import Confetti from "../components/ui/Confetti";
 import TactileButton from "../components/ui/TactileButton";
+import { DeckSkeleton, Loading } from "../components/ui/Skeletons";
 import ScoreRing from "../components/ui/ScoreRing";
 import Figures from "../components/ui/Figures";
 import Kbd from "../components/ui/Kbd";
 import { formatUpcoming, isTypingTarget, plural, TONE_TEXT } from "../components/ui/helpers";
+import { ConnectionError } from "../lib/network";
+import { KNOWN_CARDS_TARGET } from "../lib/studyPath";
 
 // How a card leaves the stage: right for "Got it" (+1), left for
 // "Still learning" (-1), up for a skip (0).
@@ -83,7 +86,7 @@ function CardFace({ side, card }) {
         <span
           className={`font-display text-lg font-bold ${
             isBack
-              ? "text-emerald-700 dark:text-emerald-400"
+              ? "text-emerald-800 dark:text-emerald-400"
               : "text-brand-500"
           }`}
         >
@@ -91,7 +94,7 @@ function CardFace({ side, card }) {
         </span>
 
         {card.is_known && (
-          <span className="flex items-center gap-1.5 text-sm font-semibold text-emerald-700 dark:text-emerald-400">
+          <span className="flex items-center gap-1.5 text-sm font-semibold text-emerald-800 dark:text-emerald-400">
             <Check size={15} strokeWidth={3} />
             Known
           </span>
@@ -208,7 +211,10 @@ function FlashcardStudy() {
   const [sessionResults, setSessionResults] = useState({});
 
   const [loading, setLoading] = useState(true);
+  const [reloads, reload] = useReducer((count) => count + 1, 0);
   const [error, setError] = useState("");
+  // Answers the backend never got, as { card, isKnown }
+  const [unsaved, setUnsaved] = useState([]);
 
   useEffect(() => {
     async function loadDeck() {
@@ -236,7 +242,7 @@ function FlashcardStudy() {
     }
 
     loadDeck();
-  }, [deckId]);
+  }, [deckId, reloads]);
 
   const cards = useMemo(() => deck?.cards || [], [deck]);
   const total = order.length;
@@ -254,6 +260,11 @@ function FlashcardStudy() {
   const marked = Object.values(sessionResults);
   const gotItCount = marked.filter(Boolean).length;
   const learningCount = marked.length - gotItCount;
+
+  // Answering every card, and knowing most of them, is worth a party.
+  // Skipping to the end isn't.
+  const answeredAll = total > 0 && marked.length === total;
+  const mastered = answeredAll && (gotItCount / total) * 100 >= KNOWN_CARDS_TARGET;
 
   // Consecutive "Got it"s leading up to the current card
   let streak = 0;
@@ -283,6 +294,20 @@ function FlashcardStudy() {
     }
 
     const card = currentCard;
+
+    if (isKnown) {
+      navigator.vibrate?.(15);
+    }
+
+    setSessionResults((current) => ({ ...current, [card.id]: isKnown }));
+
+    // Move on immediately; the save happens in the background and
+    // is rolled back if it fails.
+    advance(isKnown ? 1 : -1);
+    saveMark(card, isKnown);
+  }
+
+  function saveMark(card, isKnown) {
     const updateCard = (changes) =>
       setDeck((current) => ({
         ...current,
@@ -290,13 +315,11 @@ function FlashcardStudy() {
           item.id === card.id ? { ...item, ...changes } : item
         ),
       }));
+    // A newer answer for a card replaces the one waiting to be sent
+    const others = (waiting) => waiting.filter((item) => item.card.id !== card.id);
 
-    setSessionResults((current) => ({ ...current, [card.id]: isKnown }));
+    setUnsaved(others);
     updateCard({ is_known: isKnown, is_due: false });
-
-    // Move on immediately; the save happens in the background and
-    // is rolled back if it fails.
-    advance(isKnown ? 1 : -1);
 
     updateFlashcardStatus(deckId, card.id, isKnown)
       .then((data) => {
@@ -307,11 +330,20 @@ function FlashcardStudy() {
       .catch((err) => {
         updateCard({ is_known: card.is_known, is_due: card.is_due });
 
+        if (err instanceof ConnectionError) {
+          setUnsaved((waiting) => [...others(waiting), { card, isKnown }]);
+          return;
+        }
+
         setError(
           err.message ||
             "Could not save your answer for a card. Please try it again."
         );
       });
+  }
+
+  function retryUnsaved() {
+    unsaved.forEach(({ card, isKnown }) => saveMark(card, isKnown));
   }
 
   function handleBack() {
@@ -362,22 +394,31 @@ function FlashcardStudy() {
     (index) => sessionResults[cards[index]?.id] === false
   );
 
+  // The list it was opened from knows the title before the deck has loaded
+  const title = deck?.title || cachedItem("decks", deckId)?.title || "Flashcards";
+
   return (
-    <div className="workspace min-h-dvh overflow-x-clip bg-page text-foreground">
+    <div className="workspace isolate min-h-dvh overflow-x-clip text-foreground">
       <FocusHeader
         backTo={`/subjects/${subjectId}?tab=flashcards`}
         backLabel="Back to subject"
-        title={deck?.title || "Flashcards"}
+        title={title}
       />
 
       <PageBody width="max-w-3xl">
         {loading ? (
-          <div className="space-y-6" aria-busy="true">
-            <div className="skeleton h-24" />
-            <div className="skeleton mx-auto h-80 max-w-xl" />
-          </div>
+          <Loading label="Loading the cards">
+            <DeckSkeleton />
+          </Loading>
         ) : error && !deck ? (
-          <Alert>{error}</Alert>
+          <Alert
+            onRetry={() => {
+              setLoading(true);
+              reload();
+            }}
+          >
+            {error}
+          </Alert>
         ) : cards.length === 0 ? (
           <div className="py-12 text-lg text-foreground-soft">
             This deck has no cards.
@@ -415,7 +456,7 @@ function FlashcardStudy() {
                     </span>
                   )}
 
-                  <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  <span className="font-semibold text-emerald-800 dark:text-emerald-400">
                     {knownCount}/{cards.length} known
                   </span>
                 </div>
@@ -475,6 +516,13 @@ function FlashcardStudy() {
               <Alert className="mt-4">{error}</Alert>
             )}
 
+            {unsaved.length > 0 && (
+              <Alert onRetry={retryUnsaved} className="mt-4">
+                {navigator.onLine ? "Can't reach StudyPilot right now." : "You're offline."} Your answers are safe while this
+                page is open, with {unsaved.length} still to save.
+              </Alert>
+            )}
+
             {complete ? (
 
               /* Deck complete */
@@ -482,18 +530,18 @@ function FlashcardStudy() {
                 initial={{ opacity: 0, y: 30, scale: 0.96 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 transition={{ type: "spring", stiffness: 160, damping: 20 }}
-                className="panel mt-8 px-5 py-10 text-center sm:px-10"
+                className="mt-8 py-8 text-center sm:px-10"
               >
                 <h2 className="text-3xl font-extrabold sm:text-4xl">
                   {marked.length === 0
                     ? "You flicked through the whole deck"
-                    : gotItCount === marked.length
+                    : answeredAll && gotItCount === total
                     ? "Flawless run!"
                     : "Nice work, keep going"}
                 </h2>
 
                 <div className="relative mt-8 flex justify-center">
-                  <Confetti />
+                  {mastered && <Confetti />}
                   <ScoreRing
                     value={marked.length ? (gotItCount / marked.length) * 100 : null}
                     size={190}
@@ -555,7 +603,7 @@ function FlashcardStudy() {
 
                 <button
                   type="button"
-                  onClick={() => navigate(`/subjects/${subjectId}`)}
+                  onClick={() => navigate(`/subjects/${subjectId}`, { viewTransition: true })}
                   className="mt-7 font-semibold text-foreground-soft underline-offset-4 hover:text-foreground hover:underline"
                 >
                   Back to subject
@@ -567,6 +615,18 @@ function FlashcardStudy() {
 
                 {/* 3D card stage */}
                 <div className="relative mx-auto mt-9 h-[min(26rem,52dvh)] min-h-72 w-full max-w-2xl">
+                  {/* A glow behind the stack for each "Got it" */}
+                  {gotItCount > 0 && (
+                    <m.div
+                      key={gotItCount}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -inset-3 rounded-[2.25rem] bg-emerald-400/60 blur-2xl"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: [0, 1, 0] }}
+                      transition={{ duration: 0.8, times: [0, 0.25, 1], ease: "easeOut" }}
+                    />
+                  )}
+
                   {/* Remaining cards peeking out underneath */}
                   {[2, 1].filter((layer) => layer <= remaining).map((layer) => (
                     <div
@@ -617,7 +677,7 @@ function FlashcardStudy() {
                     type="button"
                     onClick={handleBack}
                     disabled={position === 0}
-                    className="flex items-center gap-1 rounded-full px-3 py-1.5 font-medium text-foreground-soft transition hover:bg-hover hover:text-foreground disabled:opacity-40"
+                    className="flex items-center gap-1 min-h-11 rounded-full px-3 font-medium text-foreground-soft transition hover:bg-hover hover:text-foreground disabled:opacity-40"
                   >
                     <ArrowLeft size={15} />
                     Back
@@ -632,7 +692,7 @@ function FlashcardStudy() {
                   <button
                     type="button"
                     onClick={() => advance(0)}
-                    className="flex items-center gap-1 rounded-full px-3 py-1.5 font-medium text-foreground-soft transition hover:bg-hover hover:text-foreground"
+                    className="flex items-center gap-1 min-h-11 rounded-full px-3 font-medium text-foreground-soft transition hover:bg-hover hover:text-foreground"
                   >
                     Skip
                     <SkipForward size={15} />

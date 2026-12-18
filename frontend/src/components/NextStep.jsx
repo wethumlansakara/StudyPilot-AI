@@ -6,11 +6,11 @@ function NextStep({ path, onGo, className = "" }) {
 
   return (
     <div
-      className={`flex flex-col gap-5 rounded-3xl bg-primary px-6 py-6 text-white sm:flex-row sm:items-center sm:justify-between sm:px-8 ${className}`}
+      className={`lit-band flex flex-col gap-5 py-7 sm:flex-row sm:items-center sm:justify-between sm:py-8 ${className}`}
     >
       <div>
         <h2 className="text-2xl font-bold sm:text-3xl">{next ? next.nextTitle : "Path complete"}</h2>
-        <p className="mt-1 max-w-lg text-white/95">
+        <p className="mt-1 max-w-lg text-foreground-soft">
           {next
             ? next.nextText
             : "You've passed the exam for this subject. Sit it again before the real one to stay sharp."}

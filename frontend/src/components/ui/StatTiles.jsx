@@ -1,12 +1,13 @@
 import AnimatedNumber from "./AnimatedNumber";
+import "./statTiles.css";
 
-// Headline numbers, one tile each. Numbers count up; null or undefined
-// shows a dash.
+// Three or four headline numbers in a line. Numbers count up once; null or
+// undefined shows a dash.
 function StatTiles({ items, className = "" }) {
   return (
-    <dl className={`grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4 ${className}`}>
+    <dl className={`metrics metrics-${items.length} ${className}`}>
       {items.map(({ label, value, suffix, caption, icon: Icon, tone = "" }) => (
-        <div key={label} className="panel flex flex-col p-4 sm:p-5">
+        <div key={label} className="flex flex-col">
           <dt className="flex items-center justify-between gap-2 text-[15px] font-medium text-foreground-soft">
             {label}
             {Icon && <Icon size={18} className="shrink-0 text-brand-500" />}
@@ -15,7 +16,7 @@ function StatTiles({ items, className = "" }) {
             {value === null || value === undefined ? (
               "—"
             ) : typeof value === "number" ? (
-              <AnimatedNumber value={value} suffix={suffix} />
+              <AnimatedNumber id={`stat:${label}`} value={value} suffix={suffix} />
             ) : (
               value
             )}

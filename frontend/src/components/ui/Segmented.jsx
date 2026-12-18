@@ -18,7 +18,7 @@ function Segmented({ label, options, value, onChange, disabled = false, classNam
             aria-pressed={active}
             onClick={() => onChange(option.value)}
             disabled={disabled}
-            className={`relative h-10 flex-1 whitespace-nowrap rounded-lg px-4 text-[15px] font-semibold transition-colors disabled:opacity-60 ${
+            className={`relative h-11 flex-1 whitespace-nowrap rounded-lg px-4 text-[15px] font-semibold transition-colors disabled:opacity-60 ${
               active ? "text-foreground" : "text-foreground-soft hover:text-foreground"
             }`}
           >

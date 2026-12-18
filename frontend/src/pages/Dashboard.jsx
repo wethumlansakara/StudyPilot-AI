@@ -5,12 +5,9 @@ import {
   ArrowRight,
   Bookmark,
   Bot,
-  CalendarCheck,
-  CalendarClock,
   Check,
   FileText,
   FileUp,
-  Flame,
   GraduationCap,
   Layers,
   Play,
@@ -20,30 +17,32 @@ import {
 } from "lucide-react";
 
 import { generateQuiz, startExam } from "../api/api";
+import { refreshStudyData } from "../api/queries";
 import MasteryOrb3D from "../components/dashboard/MasteryOrb3D";
 import LearningPath from "../components/LearningPath";
+import WritingScene from "../components/WritingScene";
 import ScoreRing from "../components/ui/ScoreRing";
+import Alert from "../components/ui/Alert";
 import PathBar from "../components/ui/PathBar";
+import { DashboardSkeleton, Loading } from "../components/ui/Skeletons";
 import TactileButton from "../components/ui/TactileButton";
-import TiltCard3D from "../components/ui/TiltCard3D";
-import { plural, scoreTone, subjectAccent, TONE_TEXT } from "../components/ui/helpers";
+import { plural, scoreTone, subjectStyle, TONE_TEXT } from "../components/ui/helpers";
 import { currentWeek } from "../lib/activity";
 import { buildStudyPath, stageUrl } from "../lib/studyPath";
-import "../components/ui/glass.css";
+import { useMagnet } from "../lib/useMagnet";
+import { usePageTitle } from "../lib/usePageTitle";
+import "../components/dashboard/dashboard.css";
 
-// Sections settle in one after another, and so do the tiles inside them
+// Sections settle in one after another, and so do the rows inside them
 const STAGGER = { show: { transition: { staggerChildren: 0.07 } } };
 const RISE = {
   hidden: { opacity: 0, y: 22 },
   show: { opacity: 1, y: 0, transition: { type: "spring", stiffness: 240, damping: 26 } },
 };
 
-const PANEL = "glass-panel p-5 sm:p-7";
-// Makes the whole pane a link or button
-const STRETCHED = "after:absolute after:inset-0 after:rounded-3xl focus-visible:outline-none";
+// Makes the whole row a link or button
+const STRETCHED = "after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-xl focus-visible:after:outline-2 focus-visible:after:outline-brand-400";
 const DECK_SIZE = 6;
-// Columns that leave no folder alone on the last row
-const DECK_COLUMNS = { 1: "", 2: "sm:grid-cols-2", 4: "sm:grid-cols-2" };
 
 const EMPTY_STAGES = buildStudyPath({}).stages.map((stage) => ({ ...stage, detail: "" }));
 
@@ -62,7 +61,7 @@ function formatDate(value) {
 // Before there is anything to study: the path itself, waiting
 function FirstRun({ onStart }) {
   return (
-    <section className={PANEL}>
+    <section>
       <h2 className="text-2xl font-bold sm:text-3xl">Every subject follows the same five steps</h2>
       <p className="mt-2 max-w-xl text-foreground-soft sm:text-lg">
         Create a subject for one of your modules and add a lecture PDF. StudyPilot builds the rest from it.
@@ -105,7 +104,7 @@ function todayText(today) {
 
 function WeekStrip({ week, today }) {
   return (
-    <section className={`${PANEL} h-full`}>
+    <section>
       <h2 className="text-xl font-bold">This week</h2>
 
       <ol className="mt-5 grid grid-cols-7 gap-1.5">
@@ -131,19 +130,19 @@ function TaskRow({ task, disabled }) {
   const Icon = task.icon;
 
   return (
-    <li className="border-b border-border last:border-b-0">
+    <li className="border-b border-hairline last:border-b-0">
       <button
         type="button"
         onClick={task.onClick}
         disabled={disabled}
         className="group flex w-full items-center gap-4 py-4 text-left disabled:opacity-60"
       >
-        <span className="glass-bead h-12 w-12" style={{ "--accent": task.accent }}>
-          <Icon size={22} />
+        <span className="lit-icon" style={{ "--accent": task.accent }}>
+          <Icon size={24} />
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-lg font-semibold">{task.title}</span>
-          <span className="block truncate text-foreground-soft">{task.text}</span>
+          <span className="line-clamp-2 leading-snug text-foreground-soft">{task.text}</span>
         </span>
         <ArrowRight size={20} className="shrink-0 text-muted-foreground transition-transform group-hover:translate-x-1 group-hover:text-brand-500" />
       </button>
@@ -151,65 +150,64 @@ function TaskRow({ task, disabled }) {
   );
 }
 
-function LaunchTile({ tile }) {
-  const { icon: Icon, title, text, accent, to, onClick, disabled } = tile;
+// One place on the rail. What's in it drifts after the mouse.
+function RailAction({ action }) {
+  const { icon: Icon, title, text, accent, to, onClick, disabled } = action;
+  const magnet = useMagnet(0.07);
 
   return (
-    <TiltCard3D accent={accent} className="flex flex-col p-4 sm:p-5">
-      <span className="glass-bead h-12 w-12" style={{ "--accent": accent }}>
-        <Icon size={23} />
-      </span>
-      <h3 className="mt-5 font-display text-lg font-bold leading-tight sm:text-xl">
-        {to ? (
-          <Link to={to} className={STRETCHED}>{title}</Link>
-        ) : (
-          <button type="button" onClick={onClick} disabled={disabled} className={`text-left disabled:cursor-progress ${STRETCHED}`}>
-            {title}
-          </button>
-        )}
-      </h3>
-      <p className="mt-1 line-clamp-2 text-sm text-foreground-soft sm:text-base">{text}</p>
-    </TiltCard3D>
+    <m.li variants={RISE} className="group" onPointerMove={magnet.onPointerMove} onPointerLeave={magnet.onPointerLeave}>
+      <m.div style={magnet.style} className="flex h-full flex-col gap-2 px-4 py-5 sm:flex-row sm:items-center sm:gap-3.5 lg:py-6">
+        <span className="lit-icon max-sm:-ml-2" style={{ "--accent": accent }}>
+          <Icon size={25} strokeWidth={1.9} />
+        </span>
+        <span className="min-w-0">
+          <h3 className="font-display text-lg font-bold leading-tight">
+            {to ? (
+              <Link to={to} viewTransition className={STRETCHED}>{title}</Link>
+            ) : (
+              <button type="button" onClick={onClick} disabled={disabled} className={`text-left disabled:cursor-progress ${STRETCHED}`}>
+                {title}
+              </button>
+            )}
+          </h3>
+          <span className="mt-0.5 line-clamp-2 text-sm leading-snug text-foreground-soft">{text}</span>
+        </span>
+      </m.div>
+    </m.li>
   );
 }
 
-function SubjectFolder({ subject, path, score, counts }) {
-  const { hex } = subjectAccent(subject.id);
-
+function SubjectRow({ subject, path, score, counts }) {
   return (
-    <div className="glass-folder" style={{ "--accent": hex }}>
-      <TiltCard3D accent={hex} className="flex flex-col p-5 sm:p-6">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h3 className="line-clamp-2 font-display text-xl font-bold leading-snug">
-              <Link to={`/subjects/${subject.id}`} className={`break-words ${STRETCHED}`}>{subject.name}</Link>
-            </h3>
-            <p className="mt-1 line-clamp-1 text-foreground-soft">
-              {path.next ? `Next: ${path.next.nextTitle.toLowerCase()}` : "Path complete"}
-            </p>
-          </div>
-          <div className="shrink-0">
-            <ScoreRing value={score} size={68} stroke={10} label="Average quiz score" />
-          </div>
-        </div>
+    <m.li variants={RISE} style={subjectStyle(subject.id)} className="open-row group flex items-center gap-4 py-4 sm:gap-5 sm:py-5">
+      <ScoreRing id={`subject:${subject.id}`} value={score} size={60} stroke={9} label="Average quiz score" />
 
-        <div className="mt-auto pt-6">
-          <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-medium text-foreground-soft">
-            {counts.map(({ icon: Icon, text }) => (
-              <li key={text} className="flex items-center gap-1.5">
-                <Icon size={15} />
-                {text}
-              </li>
-            ))}
-          </ul>
-          <PathBar path={path} className="mt-3.5" />
+      <div className="grid min-w-0 flex-1 grid-cols-1 items-center gap-x-8 gap-y-2.5 md:grid-cols-[minmax(0,1fr)_auto_10rem]">
+        <div className="min-w-0">
+          <h3 className="line-clamp-2 font-display text-xl font-bold leading-snug">
+            <Link to={`/subjects/${subject.id}`} viewTransition className={`break-words ${STRETCHED}`}>{subject.name}</Link>
+          </h3>
+          <p className="line-clamp-1 text-foreground-soft">
+            {path.next ? `Next: ${path.next.nextTitle.toLowerCase()}` : "Path complete"}
+          </p>
         </div>
-      </TiltCard3D>
-    </div>
+        <p className="text-sm tabular-nums text-foreground-soft max-md:hidden">{counts}</p>
+        <PathBar path={path} />
+      </div>
+
+      <ArrowRight
+        size={20}
+        aria-hidden="true"
+        className="shrink-0 text-muted-foreground transition-transform group-hover:translate-x-1 group-hover:text-foreground"
+      />
+    </m.li>
   );
 }
 
 function Dashboard() {
+  usePageTitle("Home");
+
   const navigate = useNavigate();
   const study = useOutletContext();
   const { user, subjects, documents, quizzes, decks, attempts, progress, pathBySubject } = study;
@@ -256,7 +254,7 @@ function Dashboard() {
 
       const result = await generateQuiz(weakest.subject_id, null, 5, 0, null, weakest.topic);
 
-      navigate(`/subjects/${weakest.subject_id}/quizzes/${result.quiz.id}`);
+      navigate(`/subjects/${weakest.subject_id}/quizzes/${result.quiz.id}`, { viewTransition: true });
     } catch (err) {
       setActionError(err.message || "Could not build the drill. Try again.");
       setBuildingDrill(false);
@@ -274,7 +272,7 @@ function Dashboard() {
 
       const result = await startExam(examSubject.id, 15, 30);
 
-      navigate(`/subjects/${examSubject.id}/quizzes/${result.quiz.id}`);
+      navigate(`/subjects/${examSubject.id}/quizzes/${result.quiz.id}`, { viewTransition: true });
     } catch (err) {
       setActionError(err.message || "Could not generate exam.");
       setStartingExam(false);
@@ -304,7 +302,7 @@ function Dashboard() {
       icon: Layers,
       title: `Review ${plural(dueDeck.due_cards, "card")} due today`,
       text: elsewhere > 0 ? `${dueDeck.title}, and ${elsewhere} more in other decks` : dueDeck.title,
-      onClick: () => navigate(`/subjects/${dueDeck.subject_id}/flashcards/${dueDeck.id}`),
+      onClick: () => navigate(`/subjects/${dueDeck.subject_id}/flashcards/${dueDeck.id}`, { viewTransition: true }),
     });
   }
 
@@ -315,7 +313,7 @@ function Dashboard() {
       icon: untakenQuiz.is_exam ? GraduationCap : Target,
       title: `Take ${untakenQuiz.title}`,
       text: `${subjectById[untakenQuiz.subject_id].name}, not attempted yet`,
-      onClick: () => navigate(`/subjects/${untakenQuiz.subject_id}/quizzes/${untakenQuiz.id}`),
+      onClick: () => navigate(`/subjects/${untakenQuiz.subject_id}/quizzes/${untakenQuiz.id}`, { viewTransition: true }),
     });
   }
 
@@ -365,7 +363,7 @@ function Dashboard() {
   function continueStudying() {
     const { stages } = focusPath;
 
-    navigate(stageUrl(focusSubject.id, next || stages[stages.length - 1]));
+    navigate(stageUrl(focusSubject.id, next || stages[stages.length - 1]), { viewTransition: true });
   }
 
   // The most useful short task, or the quizzes when nothing is waiting
@@ -373,7 +371,7 @@ function Dashboard() {
     if (tasks.length > 0) {
       tasks[0].onClick();
     } else {
-      navigate(`/subjects/${focusSubject.id}?tab=quizzes`);
+      navigate(`/subjects/${focusSubject.id}?tab=quizzes`, { viewTransition: true });
     }
   }
 
@@ -381,13 +379,13 @@ function Dashboard() {
     const count = (items) => items.filter((item) => item.subject_id === subject.id).length;
 
     return [
-      { icon: FileText, text: plural(count(documents), "PDF") },
-      { icon: Target, text: `${count(quizzes)} ${count(quizzes) === 1 ? "quiz" : "quizzes"}` },
-      { icon: Layers, text: plural(count(decks), "deck") },
-    ];
+      plural(count(documents), "PDF"),
+      `${count(quizzes)} ${count(quizzes) === 1 ? "quiz" : "quizzes"}`,
+      plural(count(decks), "deck"),
+    ].join(" · ");
   }
 
-  const tiles = [
+  const actions = [
     { title: "Upload PDF", text: "Turn a lecture into study material", icon: FileUp, accent: "#2563eb", to: "/materials" },
     { title: "AI tutor", text: "Ask anything about your lectures", icon: Bot, accent: "#0891b2", to: "/ai-assistant" },
     examSubject
@@ -403,17 +401,30 @@ function Dashboard() {
     { title: "Saved", text: "Questions you bookmarked", icon: Bookmark, accent: "#d97706", to: "/saved-questions" },
   ];
 
+  // Short enough to sit on one line of a phone
+  const stats = [
+    { value: study.streak, label: "day streak" },
+    { value: `${daysStudied}/7`, label: "this week", spoken: `${daysStudied} of 7 days studied this week` },
+    { value: study.dueCards, label: "cards due" },
+    { value: Number(overview?.total_quiz_attempts) || 0, label: "quizzes taken" },
+  ];
+
   function renderHero() {
     return (
-      <m.section variants={RISE} className="glass-hero grid grid-cols-1 items-center gap-4 p-6 sm:p-9 lg:grid-cols-[minmax(0,1fr)_20rem] lg:gap-10 lg:p-11">
-        <div>
-          <h1 className="text-balance text-4xl font-extrabold leading-[1.05] sm:text-5xl">
-            {greeting()}{firstName ? `, ${firstName}` : ""}
-          </h1>
+      <m.section
+        variants={RISE}
+        className="grid grid-cols-[minmax(0,1fr)_9rem] gap-x-3 sm:grid-cols-[minmax(0,1fr)_15rem] lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-x-12 lg:py-6"
+      >
+        <h1 className="self-center text-balance break-words text-3xl font-extrabold leading-[1.05] sm:text-5xl lg:row-start-1 lg:self-end lg:text-6xl">
+          {greeting()}{firstName ? `, ${firstName}` : ""}
+        </h1>
 
+        <MasteryOrb3D percent={mastery} className="w-full lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:self-center" />
+
+        <div className="col-span-2 lg:col-span-1 lg:col-start-1 lg:row-start-2">
           {ready && (
             <>
-              <p className="mt-3 max-w-xl text-lg text-foreground-soft">
+              <p className="mt-4 max-w-xl text-foreground-soft sm:text-lg">
                 {!focusSubject ? (
                   "Create a subject, add a lecture PDF, and your study plan starts here."
                 ) : next ? (
@@ -427,32 +438,23 @@ function Dashboard() {
                 )}
               </p>
 
-              <ul className="mt-5 flex flex-wrap gap-2">
-                <li className="glass-pill">
-                  <Flame size={17} className={study.streak > 0 ? "text-orange-500" : "text-muted-foreground"} />
-                  {study.streak > 0 ? `${study.streak}-day streak` : "No streak yet"}
-                </li>
-                <li className="glass-pill">
-                  <CalendarCheck size={17} className="text-emerald-600 dark:text-emerald-400" />
-                  {plural(daysStudied, "day")} this week
-                </li>
-                {study.dueCards > 0 && (
-                  <li className="glass-pill">
-                    <CalendarClock size={17} className="text-violet-600 dark:text-violet-400" />
-                    {plural(study.dueCards, "card")} due today
+              <ul className="stat-line mt-6 max-w-2xl sm:mt-7">
+                {stats.map(({ value, label, spoken }) => (
+                  <li key={label}>
+                    {spoken && <span className="sr-only">{spoken}</span>}
+                    <span aria-hidden={spoken ? true : undefined} className="font-display text-xl font-bold leading-tight tabular-nums sm:text-2xl">
+                      {value}
+                    </span>
+                    <span aria-hidden={spoken ? true : undefined} className="text-xs text-foreground-soft sm:text-sm">{label}</span>
                   </li>
-                )}
-                <li className="glass-pill">
-                  <Target size={17} className="text-brand-500" />
-                  {plural(overview?.total_quiz_attempts, "quiz attempt")}
-                </li>
+                ))}
               </ul>
 
-              <div className="mt-7 flex flex-col gap-4 sm:flex-row">
+              <div className={`mt-6 grid gap-3 sm:mt-8 sm:flex sm:flex-wrap sm:gap-4 ${focusSubject ? "grid-cols-2" : ""}`}>
                 {focusSubject ? (
                   <>
-                    <TactileButton size="lg" icon={Play} onClick={continueStudying} disabled={busy} className="light-sweep">
-                      Continue studying
+                    <TactileButton size="lg" icon={Play} onClick={continueStudying} disabled={busy} className="whitespace-nowrap max-sm:px-3!">
+                      Continue<span className="max-sm:hidden"> studying</span>
                     </TactileButton>
                     <TactileButton
                       size="lg"
@@ -461,13 +463,20 @@ function Dashboard() {
                       onClick={quickPractice}
                       loading={buildingDrill}
                       disabled={startingExam}
-                      className="light-sweep"
+                      className="whitespace-nowrap max-sm:px-3!"
                     >
-                      {buildingDrill ? "Writing questions..." : "Quick practice"}
+                      {buildingDrill ? (
+                        "Writing..."
+                      ) : (
+                        <>
+                          <span className="max-sm:hidden">Quick </span>
+                          <span className="max-sm:inline-block max-sm:first-letter:uppercase">practice</span>
+                        </>
+                      )}
                     </TactileButton>
                   </>
                 ) : (
-                  <TactileButton size="lg" icon={Plus} onClick={() => navigate("/subjects?new=1")} className="light-sweep">
+                  <TactileButton size="lg" icon={Plus} onClick={() => navigate("/subjects?new=1", { viewTransition: true })}>
                     Create your first subject
                   </TactileButton>
                 )}
@@ -481,8 +490,6 @@ function Dashboard() {
             </>
           )}
         </div>
-
-        <MasteryOrb3D percent={mastery} className="mx-auto w-64 lg:w-80" />
       </m.section>
     );
   }
@@ -490,80 +497,75 @@ function Dashboard() {
   function renderBody() {
     if (study.error) {
       return (
-        <div role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-red-600 dark:text-red-400">
-          {study.error.message || "Could not load your study data."}
-        </div>
+        <Alert onRetry={refreshStudyData}>{study.error.message || "Could not load your study data."}</Alert>
       );
     }
 
     if (study.loading) {
       return (
-        <div className="space-y-6" aria-busy="true" aria-label="Loading your study plan">
-          <div className="skeleton h-40 rounded-3xl" />
-          <div className="skeleton h-64 rounded-3xl" />
-        </div>
+        <Loading label="Loading your study plan">
+          <DashboardSkeleton />
+        </Loading>
       );
     }
 
     return (
-      <m.div key="ready" variants={STAGGER} initial="hidden" animate="show" className="space-y-10">
-        <m.section variants={STAGGER} aria-label="Quick launch" className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
-          {tiles.map((tile) => (
-            <m.div key={tile.accent} variants={RISE}>
-              <LaunchTile tile={tile} />
-            </m.div>
+      <m.div key="ready" variants={STAGGER} initial="hidden" animate="show" className="space-y-12 lg:space-y-16">
+        <m.ul variants={STAGGER} aria-label="Quick actions" className="action-rail">
+          {actions.map((action) => (
+            <RailAction key={action.accent} action={action} />
           ))}
-        </m.section>
+        </m.ul>
 
         {subjects.length === 0 ? (
           <m.div variants={RISE}>
-            <FirstRun onStart={() => navigate("/subjects?new=1")} />
+            <FirstRun onStart={() => navigate("/subjects?new=1", { viewTransition: true })} />
           </m.div>
         ) : (
           <>
             <m.section variants={STAGGER}>
               <m.div variants={RISE} className="flex items-baseline justify-between gap-4">
                 <h2 className="text-2xl font-bold">Your subjects</h2>
-                <Link to="/subjects" className="font-semibold text-brand-500 underline-offset-4 hover:underline">
+                <Link to="/subjects" viewTransition className="-my-2.5 py-2.5 font-semibold text-brand-500 underline-offset-4 hover:underline">
                   {subjects.length > DECK_SIZE ? `See all ${subjects.length}` : "Manage"}
                 </Link>
               </m.div>
-              <ul className={`mt-5 grid grid-cols-1 gap-5 ${DECK_COLUMNS[deck.length] ?? "sm:grid-cols-2 xl:grid-cols-3"}`}>
+              <ul className="open-list mt-5">
                 {deck.map((subject) => (
-                  <m.li key={subject.id} variants={RISE}>
-                    <SubjectFolder
-                      subject={subject}
-                      path={pathBySubject[subject.id]}
-                      score={scoreBySubject[subject.id] ?? null}
-                      counts={countsFor(subject)}
-                    />
-                  </m.li>
+                  <SubjectRow
+                    key={subject.id}
+                    subject={subject}
+                    path={pathBySubject[subject.id]}
+                    score={scoreBySubject[subject.id] ?? null}
+                    counts={countsFor(subject)}
+                  />
                 ))}
               </ul>
             </m.section>
 
-            <m.section variants={RISE} className={PANEL}>
+            <m.section variants={RISE}>
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <h2 className="min-w-0 truncate text-xl font-bold">
-                  <Link to={`/subjects/${focusSubject.id}`} className="underline-offset-4 hover:underline">{focusSubject.name}</Link>
+                  <Link to={`/subjects/${focusSubject.id}`} viewTransition className="underline-offset-4 hover:underline">{focusSubject.name}</Link>
                 </h2>
                 <p className="text-foreground-soft">
                   {focusPath.doneCount} of {focusPath.stages.length} steps done
                 </p>
               </div>
-              <div className="mt-7">
+              <div className="mt-7" style={subjectStyle(focusSubject.id)}>
                 <LearningPath
+                  id={focusSubject.id}
                   stages={focusPath.stages}
                   currentKey={next?.key}
                   label={`Learning path for ${focusSubject.name}`}
-                  onSelect={(stage) => navigate(stageUrl(focusSubject.id, stage))}
+                  onSelect={(stage) => navigate(stageUrl(focusSubject.id, stage), { viewTransition: true })}
                 />
               </div>
             </m.section>
 
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <div className="grid grid-cols-1 gap-x-12 gap-y-12 lg:grid-cols-12">
               {tasks.length > 0 && (
-                <m.section variants={RISE} className={`${PANEL} lg:col-span-5`}>
+                <m.section variants={RISE} className="lg:col-span-5">
                   <h2 className="text-xl font-bold">Quick wins for today</h2>
                   <ul className="mt-2">
                     {tasks.map((task) => (
@@ -573,7 +575,7 @@ function Dashboard() {
                 </m.section>
               )}
 
-              <m.section variants={RISE} className={`${PANEL} ${tasks.length > 0 ? "lg:col-span-4" : "lg:col-span-8"}`}>
+              <m.section variants={RISE} className={tasks.length > 0 ? "lg:col-span-4" : "lg:col-span-8"}>
                 <h2 className="text-xl font-bold">Recent</h2>
                 {recentActivity.length === 0 && (
                   <p className="mt-3 text-foreground-soft">Upload a PDF or take a quiz and it will show up here.</p>
@@ -584,7 +586,7 @@ function Dashboard() {
 
                     return (
                       <li key={item.key}>
-                        <Link to={item.to} className="group flex items-center gap-3 py-2.5">
+                        <Link to={item.to} viewTransition className="group flex items-center gap-3 py-2.5">
                           <Icon size={18} className="shrink-0 text-muted-foreground" />
                           <span className="min-w-0 flex-1 truncate underline-offset-4 group-hover:underline">{item.label}</span>
                           {item.result !== null ? (
@@ -610,17 +612,26 @@ function Dashboard() {
   }
 
   return (
-    // Runs under the app layout's bottom padding, so the colour reaches the end
-    <div className="glass-room -mb-24 min-h-dvh pb-24 lg:-mb-16 lg:pb-16">
+    <div>
       <m.main
         variants={STAGGER}
         initial="hidden"
         animate="show"
-        className="mx-auto max-w-7xl space-y-8 px-4 pt-5 sm:px-8 lg:pt-8"
+        className="mx-auto max-w-7xl space-y-8 px-4 pt-6 sm:px-8 lg:space-y-10 lg:pt-10"
       >
         {renderHero()}
         {renderBody()}
       </m.main>
+
+      <WritingScene
+        open={busy}
+        title={startingExam ? "Writing your exam" : "Writing your practice quiz"}
+        detail={
+          startingExam
+            ? `Reading every lecture in ${examSubject?.name} to write 15 questions.`
+            : `Five questions on ${weakest?.topic}.`
+        }
+      />
     </div>
   );
 }

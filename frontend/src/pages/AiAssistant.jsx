@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useMemo, useState } from "react";
+import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
 import { AnimatePresence, m } from "framer-motion";
 import { Bot, FileText, Layers, Search, Upload, X } from "lucide-react";
 
-import { getDocuments, getSubjects, uploadPdf } from "../api/api";
+import { uploadPdf } from "../api/api";
+import { refreshStudyData } from "../api/queries";
 import EmptyState from "../components/EmptyState";
 import PageBody from "../components/PageBody";
 import PageHeader from "../components/PageHeader";
@@ -13,6 +14,7 @@ import Dialog from "../components/ui/Dialog";
 import IconButton from "../components/ui/IconButton";
 import PdfDropzone from "../components/ui/PdfDropzone";
 import Select from "../components/ui/Select";
+import { Loading, TutorSkeleton } from "../components/ui/Skeletons";
 import { plural } from "../components/ui/helpers";
 
 const EVERYTHING = { type: "all", id: null, label: "All Materials" };
@@ -53,67 +55,22 @@ function AiAssistant() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [documents, setDocuments] = useState([]);
-  const [subjects, setSubjects] = useState([]);
-
   // What the tutor may read: { type: "document" | "all", id, label }
-  const [scope, setScope] = useState(EVERYTHING);
+  const { documents, subjects, loading, error: loadError } = useOutletContext();
+
+  // Until they choose, it's the PDF in the address, or everything
+  const [chosenScope, setScope] = useState(null);
 
   const [uploadSubjectId, setUploadSubjectId] = useState("");
   const [showUpload, setShowUpload] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [filter, setFilter] = useState("");
 
-  const [loading, setLoading] = useState(true);
-
   const [error, setError] = useState("");
   const [readyMessage, setReadyMessage] = useState("");
 
-  const preselectedDocumentId = searchParams.get("document");
-
-  async function loadData() {
-    const [documentsData, subjectsData] = await Promise.all([
-      getDocuments(),
-      getSubjects(),
-    ]);
-
-    setDocuments(documentsData.documents || []);
-    setSubjects(subjectsData.subjects || []);
-
-    return documentsData.documents || [];
-  }
-
-  useEffect(() => {
-    async function init() {
-      try {
-        setError("");
-
-        const docs = await loadData();
-
-        if (preselectedDocumentId) {
-          const match = docs.find(
-            (doc) => String(doc.id) === preselectedDocumentId
-          );
-
-          if (match) {
-            setScope(documentScope(match));
-          }
-        }
-      } catch (err) {
-        setError(
-          err.message || "Could not load your study materials."
-        );
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    init();
-    // Only run once on mount - the preselected document is a
-    // one-time entry point, not something to re-apply on every
-    // documents/subjects refresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const linkedDocument = documents.find((doc) => String(doc.id) === searchParams.get("document"));
+  const scope = chosenScope || (linkedDocument ? documentScope(linkedDocument) : EVERYTHING);
 
   const subjectNameById = useMemo(
     () => Object.fromEntries(subjects.map((subject) => [subject.id, subject.name])),
@@ -161,7 +118,7 @@ function AiAssistant() {
         uploadSubjectId || null
       );
 
-      await loadData();
+      await refreshStudyData();
 
       setScope({
         type: "document",
@@ -229,10 +186,11 @@ function AiAssistant() {
         {error && !showUpload && <Alert className="mb-5">{error}</Alert>}
 
         {loading ? (
-          <div className="ai-tutor-grid grid grid-cols-1 gap-5 lg:grid-cols-[18rem_minmax(0,1fr)]" aria-busy="true">
-            <div className="ai-tutor-sidebar skeleton h-96 max-lg:hidden" />
-            <div className="skeleton h-[32rem]" />
-          </div>
+          <Loading label="Loading your study materials">
+            <TutorSkeleton />
+          </Loading>
+        ) : loadError ? (
+          <Alert onRetry={refreshStudyData}>{loadError.message || "Could not load your study materials."}</Alert>
         ) : !hasDocuments ? (
           <div className="mx-auto max-w-3xl space-y-6">
             <EmptyState
@@ -240,13 +198,13 @@ function AiAssistant() {
               title="Meet your AI tutor"
               description="Upload a lecture PDF and ask anything about it. Every answer cites the exact pages it came from."
               actionLabel="Go to my subjects"
-              onAction={() => navigate("/subjects")}
+              onAction={() => navigate("/subjects", { viewTransition: true })}
             />
 
             {dropzone}
           </div>
         ) : (
-          <div className="ai-tutor-grid grid grid-cols-1 items-start gap-3 lg:grid-cols-[18rem_minmax(0,1fr)] lg:gap-5">
+          <div className="ai-tutor-grid grid grid-cols-1 items-start gap-3 lg:grid-cols-[17rem_minmax(0,1fr)] lg:gap-8">
             {/* Phones pick what to ask about from a menu */}
             <div className="flex gap-2 lg:hidden">
               <Select
@@ -277,7 +235,7 @@ function AiAssistant() {
               />
             </div>
 
-            <aside className="ai-tutor-sidebar panel flex flex-col p-3 max-lg:hidden lg:sticky lg:top-6 lg:h-[max(30rem,calc(100dvh-11rem))]">
+            <aside className="ai-tutor-sidebar flex flex-col border-r border-hairline pr-6 pt-3 max-lg:hidden lg:sticky lg:top-6 lg:h-[max(30rem,calc(100dvh-11rem))]">
               <div className="flex items-center justify-between pb-2 pl-3">
                 <h2 className="text-lg font-bold">Ask about</h2>
                 <IconButton icon={Upload} label="Upload a PDF" onClick={() => setShowUpload(true)} />
@@ -300,7 +258,7 @@ function AiAssistant() {
                     onChange={(event) => setFilter(event.target.value)}
                     placeholder="Find a PDF"
                     aria-label="Find a PDF"
-                    className="h-10 w-full rounded-xl border border-border bg-surface pl-9 pr-3 text-[15px] text-foreground outline-none placeholder:text-muted-foreground focus:border-brand-400 focus:ring-4 focus:ring-brand-400/25"
+                    className="h-11 w-full rounded-xl border border-border bg-surface pl-9 pr-3 text-[15px] text-foreground outline-none placeholder:text-muted-foreground focus:border-brand-400 focus:ring-4 focus:ring-brand-400/25"
                   />
                 </div>
               )}

@@ -9,7 +9,7 @@ function BookmarkButton({ saved, busy = false, onToggle }) {
       disabled={busy}
       aria-pressed={saved}
       title={saved ? "Remove from Saved questions" : "Keep in Saved questions"}
-      className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm font-semibold transition-colors disabled:cursor-wait disabled:opacity-60 ${
+      className={`inline-flex h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm font-semibold transition-colors disabled:cursor-wait disabled:opacity-60 ${
         saved ? "bg-marker text-ink" : "text-foreground-soft hover:bg-foreground/7 hover:text-foreground"
       }`}
     >

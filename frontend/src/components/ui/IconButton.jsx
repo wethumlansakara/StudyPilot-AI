@@ -10,7 +10,7 @@ function IconButton({ icon: Icon, label, tone = "plain", size = 18, className = 
       type="button"
       aria-label={label}
       title={label}
-      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${TONES[tone]} ${className}`}
+      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${TONES[tone]} ${className}`}
       {...rest}
     >
       <Icon size={size} />

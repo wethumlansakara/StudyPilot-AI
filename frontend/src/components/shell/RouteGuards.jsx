@@ -1,7 +1,11 @@
 import { useEffect } from "react";
-import { Link, Navigate, Outlet, ScrollRestoration, useRouteError } from "react-router-dom";
+import { Link, Navigate, Outlet, ScrollRestoration, useLocation, useRouteError } from "react-router-dom";
 
 import { queryClient } from "../../api/queries";
+import { seenNumbers } from "../../lib/seenNumbers";
+import { returnPath } from "../../lib/session";
+import { usePageTitle } from "../../lib/usePageTitle";
+import AmbientCanvas from "./AmbientCanvas";
 
 const isSignedIn = () => Boolean(localStorage.getItem("access_token"));
 
@@ -23,25 +27,42 @@ export function Root() {
   );
 }
 
+// The login page brings them back to the page they asked for. The living
+// background sits out here so it runs on, unbroken, from page to page.
 export function SignedIn() {
-  return isSignedIn() ? <Outlet /> : <Navigate to="/login" replace />;
+  const { pathname, search } = useLocation();
+
+  if (!isSignedIn()) {
+    return <Navigate to="/login" replace state={{ from: pathname + search }} />;
+  }
+
+  return (
+    <>
+      <AmbientCanvas />
+      <Outlet />
+    </>
+  );
 }
 
 export function SignedOut() {
   const signedIn = isSignedIn();
+  const location = useLocation();
 
   // Never let one account's cached data show up for the next one
   useEffect(() => {
     if (!signedIn) {
       queryClient.clear();
+      seenNumbers.clear();
     }
   }, [signedIn]);
 
-  return signedIn ? <Navigate to="/dashboard" replace /> : <Outlet />;
+  return signedIn ? <Navigate to={returnPath(location)} replace /> : <Outlet />;
 }
 
 export function RouteError() {
   const notFound = useRouteError()?.status === 404;
+
+  usePageTitle(notFound ? "Page not found" : "Page didn't load");
 
   return (
     <main className="mx-auto flex min-h-dvh max-w-xl flex-col items-start justify-center px-6">

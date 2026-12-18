@@ -151,7 +151,7 @@ function PdfDropzone({ onUpload, disabled = false, compact = false, children, id
         } ${
           dragging
             ? "scale-[1.01] border-brand-400 bg-brand-500/12"
-            : "border-step-edge bg-surface hover:border-brand-400"
+            : "border-step-edge hover:border-brand-400 hover:bg-brand-500/5"
         } ${inactive ? "pointer-events-none opacity-70" : ""}`}
       >
         <input
@@ -189,7 +189,7 @@ function PdfDropzone({ onUpload, disabled = false, compact = false, children, id
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: "auto" }}
             exit={{ opacity: 0, height: 0 }}
-            className="mt-3 overflow-hidden text-sm text-rose-500 dark:text-rose-400"
+            className="mt-3 overflow-hidden text-sm text-rose-700 dark:text-rose-400"
           >
             {localError}
           </m.p>
@@ -203,7 +203,7 @@ function PdfDropzone({ onUpload, disabled = false, compact = false, children, id
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, scale: 0.97 }}
             transition={{ type: "spring", stiffness: 300, damping: 24 }}
-            className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-medium text-emerald-600 dark:text-emerald-400"
+            className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-medium text-emerald-800 dark:text-emerald-400"
           >
             <m.span
               initial={{ scale: 0, rotate: -45 }}
@@ -223,7 +223,7 @@ function PdfDropzone({ onUpload, disabled = false, compact = false, children, id
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ type: "spring", stiffness: 300, damping: 26 }}
-            className="panel mt-3 p-4"
+            className="mt-3 border-y border-hairline py-4"
           >
             <div className="flex items-center gap-3">
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-500">
@@ -244,7 +244,7 @@ function PdfDropzone({ onUpload, disabled = false, compact = false, children, id
                   type="button"
                   onClick={clearFile}
                   aria-label="Remove selected file"
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-hover hover:text-foreground"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-hover hover:text-foreground"
                 >
                   <X size={16} />
                 </button>

@@ -1,3 +1,4 @@
+import { ConnectionError } from "../lib/network";
 import { expireSession } from "../lib/session";
 
 // Set VITE_API_URL to use a backend elsewhere. Without it, the backend
@@ -25,13 +26,22 @@ function getAuthHeaders() {
 
 
 // ============================================================
-// SIGNED-IN REQUESTS
+// REQUESTS
 // ============================================================
 
-// fetch() for everything that needs an account. A 401 means the session
+// fetch() that fails with a message for people instead of "Failed to fetch"
+async function request(url, options) {
+  try {
+    return await fetch(url, options);
+  } catch (err) {
+    throw err.name === "AbortError" ? err : new ConnectionError();
+  }
+}
+
+// request() for everything that needs an account. A 401 means the session
 // is over, so it signs the user out and sends them to the login page.
 async function authFetch(url, options) {
-  const response = await fetch(url, options);
+  const response = await request(url, options);
 
   if (response.status === 401) {
     const { detail } = await response.clone().json().catch(() => ({}));
@@ -55,7 +65,7 @@ async function authFetch(url, options) {
 // ============================================================
 
 export async function checkBackendHealth() {
-  const response = await fetch(
+  const response = await request(
     `${API_BASE_URL}/health`
   );
 
@@ -78,7 +88,7 @@ export async function registerUser(
   email,
   password
 ) {
-  const response = await fetch(
+  const response = await request(
     `${API_BASE_URL}/auth/register`,
     {
       method: "POST",
@@ -115,7 +125,7 @@ export async function loginUser(
   email,
   password
 ) {
-  const response = await fetch(
+  const response = await request(
     `${API_BASE_URL}/auth/login`,
     {
       method: "POST",

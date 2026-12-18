@@ -282,10 +282,10 @@
 
 /* ---------- Reduced motion: one still frame, then a fade ---------- */
 
-.intro[data-mode="still"] .intro-stage * {
+.intro[data-still] .intro-stage * {
   animation: none !important;
 }
 
-.intro[data-mode="still"][data-leaving] {
+.intro[data-still][data-leaving] {
   animation-duration: 0.4s;
 }

@@ -1,0 +1,161 @@
+/* Buttons and keycaps: lit from above, lying just over the page. A variant
+   only sets colours: --top and --base of the face, its --edge, the --halo of
+   light under it and how bright the --rim along the top is. */
+
+.btn {
+  --rim: rgb(255 255 255 / 0.38);
+
+  position: relative;
+  /* Not hidden, which would let a tight row squeeze the label */
+  overflow: clip;
+  background: linear-gradient(var(--top), var(--base));
+  box-shadow:
+    inset 0 1px 0 var(--rim),
+    inset 0 -1px 0 rgb(0 0 0 / 0.08),
+    0 1px 0 var(--edge),
+    0 2px 4px rgb(12 27 61 / 0.12),
+    0 10px 22px -10px var(--halo);
+  transition: box-shadow 0.22s, filter 0.22s, translate 0.22s cubic-bezier(0.2, 1.3, 0.4, 1);
+}
+
+.btn-primary {
+  --top: #2f62f5;
+  --base: #1f50e2;
+  --edge: #1638a3;
+  --halo: rgb(34 87 240 / 0.75);
+}
+
+.btn-accent {
+  --top: #ffe56e;
+  --base: #ffd631;
+  --edge: #d1a400;
+  --halo: rgb(240 182 20 / 0.7);
+  --rim: rgb(255 255 255 / 0.85);
+}
+
+.btn-danger {
+  --top: #d91a44;
+  --base: #c11340;
+  --edge: #881337;
+  --halo: rgb(225 29 72 / 0.6);
+}
+
+.btn-success {
+  --top: #047857;
+  --base: #056349;
+  --edge: #064e3b;
+  --halo: rgb(4 120 87 / 0.6);
+}
+
+.btn-warning {
+  --top: #ffcb3a;
+  --base: #fbb91e;
+  --edge: #b45309;
+  --halo: rgb(217 130 10 / 0.6);
+  --rim: rgb(255 255 255 / 0.75);
+}
+
+/* Clear glass: what's behind the page shows a little */
+.btn-secondary {
+  --top: rgb(255 255 255 / 0.95);
+  --base: rgb(250 252 255 / 0.72);
+  --edge: rgb(28 50 120 / 0.12);
+  --halo: rgb(28 50 120 / 0.3);
+  --rim: #ffffff;
+
+  border: 1px solid rgb(28 50 120 / 0.16);
+}
+
+.dark .btn-secondary {
+  --top: rgb(120 155 255 / 0.17);
+  --base: rgb(120 155 255 / 0.08);
+  --edge: rgb(0 0 0 / 0.4);
+  --halo: rgb(0 0 0 / 0.7);
+  --rim: rgb(200 218 255 / 0.22);
+
+  border-color: rgb(165 188 255 / 0.22);
+}
+
+/* Light crosses the face once as the mouse arrives */
+.btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, transparent 34%, rgb(255 255 255 / 0.34) 50%, transparent 66%);
+  translate: -101%;
+  pointer-events: none;
+}
+
+.btn-secondary::after {
+  background: linear-gradient(105deg, transparent 34%, rgb(111 157 255 / 0.22) 50%, transparent 66%);
+}
+
+@media (hover: hover) {
+  .btn:hover:not(:disabled) {
+    translate: 0 -1px;
+    filter: brightness(1.04);
+    box-shadow:
+      inset 0 1px 0 var(--rim),
+      inset 0 -1px 0 rgb(0 0 0 / 0.08),
+      0 1px 0 var(--edge),
+      0 4px 8px rgb(12 27 61 / 0.14),
+      0 18px 30px -12px var(--halo);
+  }
+
+  .btn:hover:not(:disabled)::after {
+    translate: 101%;
+    transition: translate 0.75s cubic-bezier(0.3, 0.6, 0.3, 1);
+  }
+}
+
+.btn:active:not(:disabled) {
+  translate: 0 1px;
+  box-shadow:
+    inset 0 2px 5px rgb(0 0 0 / 0.16),
+    0 1px 0 var(--edge),
+    0 3px 8px -4px var(--halo);
+}
+
+/* ---------- Keycaps ---------- */
+
+.keycap {
+  border: 1px solid rgb(28 50 120 / 0.2);
+  background: linear-gradient(#ffffff, #eef2fb);
+  box-shadow: inset 0 1px 0 #ffffff, 0 1.5px 0 rgb(28 50 120 / 0.2);
+  transition: translate 0.2s cubic-bezier(0.2, 1.6, 0.4, 1), box-shadow 0.2s;
+}
+
+.dark .keycap {
+  border-color: rgb(165 188 255 / 0.24);
+  background: linear-gradient(#26355f, #18244a);
+  box-shadow: inset 0 1px 0 rgb(200 218 255 / 0.2), 0 1.5px 0 rgb(0 0 0 / 0.55);
+}
+
+@media (hover: hover) {
+  .group:hover > * > .keycap {
+    translate: 0 -2px;
+    box-shadow: inset 0 1px 0 #ffffff, 0 3.5px 0 rgb(28 50 120 / 0.17);
+  }
+
+  .dark .group:hover > * > .keycap {
+    box-shadow: inset 0 1px 0 rgb(200 218 255 / 0.2), 0 3.5px 0 rgb(0 0 0 / 0.5);
+  }
+
+  /* The second key follows the first */
+  .group:hover > * > .keycap + .keycap {
+    transition-delay: 0.05s;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .btn::after,
+  .btn:hover:not(:disabled)::after,
+  .keycap {
+    transition: none;
+  }
+
+  .btn::after {
+    display: none;
+  }
+}

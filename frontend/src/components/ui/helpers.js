@@ -10,9 +10,9 @@ export const TONE_BAR = {
 };
 
 export const TONE_TEXT = {
-  great: "text-emerald-700 dark:text-emerald-400",
-  okay: "text-amber-700 dark:text-amber-400",
-  low: "text-rose-600 dark:text-rose-400",
+  great: "text-emerald-800 dark:text-emerald-400",
+  okay: "text-amber-800 dark:text-amber-400",
+  low: "text-rose-700 dark:text-rose-400",
   none: "text-muted-foreground",
 };
 
@@ -32,21 +32,29 @@ export function plural(count, word) {
 }
 
 // Colour-coded accents for subjects, picked by id so a subject keeps
-// the same colour on every page. Full class strings so Tailwind
-// can see them.
+// the same colour on every page. `solid` is the darker one that white text
+// can be read on. Full class strings so Tailwind can see them.
 const SUBJECT_ACCENTS = [
-  { dot: "bg-blue-500", hex: "#3b82f6", text: "text-blue-700 dark:text-blue-300" },
-  { dot: "bg-cyan-500", hex: "#06b6d4", text: "text-cyan-700 dark:text-cyan-300" },
-  { dot: "bg-emerald-500", hex: "#10b981", text: "text-emerald-700 dark:text-emerald-300" },
-  { dot: "bg-amber-500", hex: "#f59e0b", text: "text-amber-700 dark:text-amber-300" },
-  { dot: "bg-orange-500", hex: "#f97316", text: "text-orange-700 dark:text-orange-300" },
-  { dot: "bg-rose-500", hex: "#f43f5e", text: "text-rose-700 dark:text-rose-300" },
+  { dot: "bg-blue-500", hex: "#3b82f6", solid: "#2257f0", text: "text-blue-700 dark:text-blue-300" },
+  { dot: "bg-cyan-500", hex: "#06b6d4", solid: "#0e7490", text: "text-cyan-700 dark:text-cyan-300" },
+  { dot: "bg-emerald-500", hex: "#10b981", solid: "#047857", text: "text-emerald-700 dark:text-emerald-300" },
+  { dot: "bg-amber-500", hex: "#f59e0b", solid: "#b45309", text: "text-amber-700 dark:text-amber-300" },
+  { dot: "bg-orange-500", hex: "#f97316", solid: "#c2410c", text: "text-orange-700 dark:text-orange-300" },
+  { dot: "bg-rose-500", hex: "#f43f5e", solid: "#be123c", text: "text-rose-700 dark:text-rose-300" },
 ];
 
 export function subjectAccent(subjectId) {
   const index = Math.abs(Number(subjectId) || 0) % SUBJECT_ACCENTS.length;
 
   return SUBJECT_ACCENTS[index];
+}
+
+// Put this on an element and the glow, learning path and active tab inside
+// it take the subject's colour instead of blue
+export function subjectStyle(subjectId) {
+  const { hex, solid } = subjectAccent(subjectId);
+
+  return { "--accent": hex, "--accent-solid": solid };
 }
 
 // "Computer Networks" -> "CN"

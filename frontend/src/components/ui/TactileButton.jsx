@@ -1,22 +1,24 @@
 import { m } from "framer-motion";
 import { LoaderCircle } from "lucide-react";
 
-// Filled buttons stand on a darker edge and press down into it
-const PRESS = "active:translate-y-1 active:shadow-none disabled:translate-y-0";
+import "./buttons.css";
 
 const VARIANTS = {
-  primary: `bg-primary text-white shadow-[0_4px_0_var(--color-primary-edge)] hover:brightness-110 ${PRESS}`,
-  accent: `bg-marker text-ink shadow-[0_4px_0_var(--color-marker-edge)] hover:brightness-105 ${PRESS}`,
+  primary: "btn btn-primary text-white",
+  accent: "btn btn-accent text-ink",
+  secondary: "btn btn-secondary text-foreground",
+  danger: "btn btn-danger text-white",
+  success: "btn btn-success text-white",
+  warning: "btn btn-warning text-ink",
   // For use on a blue panel
-  outline: "border-2 border-white/70 text-white hover:border-white hover:bg-white/10",
-  secondary: `border-2 border-border bg-surface text-foreground shadow-[0_3px_0_var(--color-border)] hover:bg-hover ${PRESS}`,
-  danger: `bg-rose-600 text-white shadow-[0_4px_0_#9f1239] hover:brightness-110 ${PRESS}`,
-  success: `bg-emerald-700 text-white shadow-[0_4px_0_#064e3b] hover:brightness-110 ${PRESS}`,
-  warning: `bg-amber-400 text-ink shadow-[0_4px_0_#b45309] hover:brightness-105 ${PRESS}`,
+  outline: "border-2 border-white/70 text-white transition-colors hover:border-white hover:bg-white/10",
 };
 
+const PRESS = { scale: 0.98 };
+const SPRING = { type: "spring", stiffness: 520, damping: 22 };
+
 const SIZES = {
-  sm: "min-h-10 rounded-xl px-4 text-sm",
+  sm: "min-h-11 rounded-xl px-4 text-sm",
   md: "min-h-12 rounded-2xl px-6 text-[15px]",
   lg: "min-h-14 rounded-2xl px-8 text-lg",
 };
@@ -43,7 +45,9 @@ function TactileButton({
     <Component
       {...(href ? { href } : { type, disabled: disabled || loading })}
       aria-busy={loading || undefined}
-      className={`inline-flex select-none items-center justify-center gap-2 font-bold transition-[translate,box-shadow,filter,background-color] duration-100 disabled:cursor-not-allowed disabled:opacity-50 ${VARIANTS[variant] || VARIANTS.primary} ${SIZES[size]} ${fullWidth ? "w-full" : ""} ${className}`}
+      whileTap={disabled || loading ? undefined : PRESS}
+      transition={SPRING}
+      className={`inline-flex select-none items-center justify-center gap-2 font-bold disabled:cursor-not-allowed disabled:opacity-50 ${VARIANTS[variant] || VARIANTS.primary} ${SIZES[size]} ${fullWidth ? "w-full" : ""} ${className}`}
       {...rest}
     >
       {loading ? (

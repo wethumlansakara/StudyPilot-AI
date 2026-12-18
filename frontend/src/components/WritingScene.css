@@ -1,0 +1,146 @@
+/* A lecture is read, and question cards come off it onto a pile */
+.writing-scene {
+  --loop: 5.4s;
+  position: relative;
+  width: 17rem;
+  height: 11.5rem;
+  margin-inline: auto;
+}
+
+.writing-page,
+.writing-card {
+  position: absolute;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  box-shadow: var(--panel-shadow);
+}
+
+.writing-page {
+  left: 0.75rem;
+  top: 0.75rem;
+  width: 7.25rem;
+  height: 9.75rem;
+  padding: 1rem 0.9rem;
+  overflow: hidden;
+  border-radius: 0.5rem;
+}
+
+.writing-page:nth-child(1) {
+  rotate: -7deg;
+}
+
+.writing-page:nth-child(2) {
+  rotate: -3deg;
+}
+
+.writing-line {
+  display: block;
+  height: 0.35rem;
+  margin-bottom: 0.5rem;
+  border-radius: 1rem;
+  background: var(--color-step);
+}
+
+.writing-beam {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2.5rem;
+  border-bottom: 2px solid var(--color-marker);
+  background: linear-gradient(transparent, rgb(255 221 74 / 0.4));
+  animation: writing-scan 1.8s ease-in-out infinite alternate;
+}
+
+.writing-card {
+  right: 0.5rem;
+  top: 3.25rem;
+  display: flex;
+  flex-direction: column;
+  width: 7.5rem;
+  height: 5.75rem;
+  padding: 0.7rem 0.8rem;
+  border-radius: 0.9rem;
+  rotate: var(--lean);
+  translate: 0 var(--lift);
+  animation: writing-deal var(--loop) var(--wait) cubic-bezier(0.2, 0.9, 0.3, 1) infinite backwards;
+}
+
+.writing-card b {
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  line-height: 1;
+  margin-bottom: 0.65rem;
+  color: var(--color-brand-500);
+}
+
+.writing-option {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.4rem;
+}
+
+.writing-option::before {
+  content: "";
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  border: 2px solid var(--color-step-edge);
+}
+
+.writing-option::after {
+  content: "";
+  flex: 1;
+  height: 0.3rem;
+  border-radius: 1rem;
+  background: var(--color-step);
+}
+
+@keyframes writing-scan {
+  from {
+    translate: 0 -2.5rem;
+  }
+
+  to {
+    translate: 0 9.75rem;
+  }
+}
+
+@keyframes writing-deal {
+  0% {
+    opacity: 0;
+    scale: 0.5;
+    rotate: -12deg;
+    translate: -8.5rem 0.5rem;
+  }
+
+  6% {
+    opacity: 1;
+  }
+
+  16%,
+  82% {
+    opacity: 1;
+    scale: 1;
+    rotate: var(--lean);
+    translate: 0 var(--lift);
+  }
+
+  92%,
+  100% {
+    opacity: 0;
+    scale: 0.96;
+    rotate: var(--lean);
+    translate: 0 calc(var(--lift) + 1rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .writing-beam,
+  .writing-card {
+    animation: none;
+  }
+
+  .writing-beam {
+    translate: 0 3rem;
+  }
+}

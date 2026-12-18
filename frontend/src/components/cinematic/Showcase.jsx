@@ -197,7 +197,7 @@ function ScrollShowcase() {
   const bright = useTransform(progress, [0.6, 0.85], [0, 1]);
 
   return (
-    <section ref={sectionRef} aria-label="From lecture to flashcards" className="relative h-[420vh] bg-night text-white">
+    <section ref={sectionRef} aria-label="From lecture to flashcards" className="relative h-[280vh] bg-night text-white lg:h-[420vh]">
       <div className="sticky top-17 h-[calc(100dvh-4.25rem)] overflow-hidden">
         <m.div aria-hidden="true" style={{ x: glowX }} className="showcase-glow" />
         <m.div aria-hidden="true" style={{ opacity: bright }} className="showcase-glow showcase-glow-bright" />

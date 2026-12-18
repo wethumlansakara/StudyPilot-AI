@@ -19,6 +19,7 @@ import PdfDropzone from "../components/ui/PdfDropzone";
 import SearchField from "../components/ui/SearchField";
 import Segmented from "../components/ui/Segmented";
 import Select from "../components/ui/Select";
+import { Loading, RowsSkeleton } from "../components/ui/Skeletons";
 import { plural, subjectAccent } from "../components/ui/helpers";
 import { confirmAction } from "../lib/confirm";
 
@@ -158,7 +159,11 @@ function Materials() {
       />
 
       <PageBody>
-        {error && <Alert className="mb-6">{error}</Alert>}
+        {error && (
+          <Alert onRetry={loadError && !actionError ? refreshStudyData : undefined} className="mb-6">
+            {error}
+          </Alert>
+        )}
 
         <PdfDropzone compact onUpload={handleUpload} idleHint="Text is extracted and indexed, so the AI can cite the page.">
           <Select
@@ -223,12 +228,10 @@ function Materials() {
 
         <div className="mt-5">
           {loading ? (
-            <div className="space-y-3" aria-busy="true">
-              {[0, 1, 2].map((index) => (
-                <div key={index} className="skeleton h-22" />
-              ))}
-            </div>
-          ) : documents.length === 0 ? (
+            <Loading label="Loading your PDFs">
+              <RowsSkeleton lead="h-13 w-11" buttons={2} />
+            </Loading>
+          ) : loadError ? null : documents.length === 0 ? (
             <EmptyState
               icon={FileText}
               title="Your library is empty"
@@ -244,15 +247,15 @@ function Materials() {
           ) : (
             <>
               <p className="sr-only" aria-live="polite">{plural(visibleDocuments.length, "PDF")} shown</p>
-              <ul className="panel divide-y divide-border overflow-hidden">
+              <ul className="open-list">
                 <AnimatePresence initial={false}>
                   {visibleDocuments.map((doc) => (
                     <DocumentRow
                       key={doc.id}
                       document={doc}
                       subjectName={subjectNameById[doc.subject_id] || null}
-                      onAsk={() => navigate(`/ai-assistant?document=${doc.id}`)}
-                      onView={() => setViewing({ document_id: doc.id, filename: doc.filename, page: 1, snippet: null })}
+                      onAsk={() => navigate(`/ai-assistant?document=${doc.id}`, { viewTransition: true })}
+                      onView={(from) => setViewing({ document_id: doc.id, filename: doc.filename, page: 1, snippet: null, from })}
                       onDelete={() => handleDelete(doc)}
                       deleting={deletingId === doc.id}
                     />

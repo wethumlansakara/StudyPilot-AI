@@ -1,5 +1,7 @@
-import { m } from "framer-motion";
+import { useState } from "react";
+import { m, useReducedMotion } from "framer-motion";
 
+import { seenNumbers } from "../../lib/seenNumbers";
 import AnimatedNumber from "./AnimatedNumber";
 import { scoreTone } from "./helpers";
 
@@ -11,8 +13,12 @@ const TONES = {
 };
 
 // Animated score ring with a counting percentage in the middle,
-// coloured by how good the score is.
-function ScoreRing({ value, size = 180, stroke = 12, label, sublabel }) {
+// coloured by how good the score is. With an `id` it only moves when the
+// score has changed since it was last shown.
+function ScoreRing({ value, id, size = 180, stroke = 12, duration = 0.7, label, sublabel }) {
+  const still = useReducedMotion();
+  const [from] = useState(() => seenNumbers.get(id) ?? 0);
+
   const percent = value === null || value === undefined
     ? null
     : Math.min(100, Math.max(0, Number(value)));
@@ -46,16 +52,16 @@ function ScoreRing({ value, size = 180, stroke = 12, label, sublabel }) {
             stroke={color}
             strokeWidth={stroke}
             strokeLinecap="round"
-            initial={{ pathLength: 0 }}
+            initial={still ? false : { pathLength: from / 100 }}
             animate={{ pathLength: percent / 100 }}
-            transition={{ type: "spring", stiffness: 40, damping: 15, delay: 0.15 }}
+            transition={{ duration: still ? 0 : duration, ease: [0.22, 1, 0.36, 1] }}
           />
         )}
       </svg>
 
       <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
         <span className="font-display font-bold text-foreground" style={{ fontSize: size * 0.22 }}>
-          {percent !== null ? <AnimatedNumber value={percent} suffix="%" /> : "—"}
+          {percent !== null ? <AnimatedNumber id={id} value={percent} suffix="%" duration={duration} /> : "—"}
         </span>
 
         {sublabel && (

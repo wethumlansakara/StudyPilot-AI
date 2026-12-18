@@ -47,7 +47,7 @@ function TextField({
             type="button"
             onClick={() => setRevealed((current) => !current)}
             aria-label={revealed ? "Hide password" : "Show password"}
-            className="absolute right-2 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-hover hover:text-foreground"
+            className="absolute right-0.5 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-xl text-muted-foreground transition hover:bg-hover hover:text-foreground"
           >
             {revealed ? <EyeOff size={17} /> : <Eye size={17} />}
           </button>

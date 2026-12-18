@@ -28,15 +28,10 @@ import {
   generateFlashcards,
   generateQuiz,
   generateSummary,
-  getDocuments,
-  getFlashcardDecks,
-  getQuizzes,
-  getSubject,
-  getSummaries,
   startExam,
   uploadPdf,
 } from "../api/api";
-import { refreshStudyData } from "../api/queries";
+import { refreshStudyData, updateList } from "../api/queries";
 import AiChatPanel from "../components/AiChatPanel";
 import BarRows from "../components/charts/BarRows";
 import CitationViewer from "../components/CitationViewer";
@@ -47,6 +42,8 @@ import MarkdownContent from "../components/MarkdownContent";
 import NextStep from "../components/NextStep";
 import PageBody from "../components/PageBody";
 import PageHeader from "../components/PageHeader";
+import SharedTitle from "../components/SharedTitle";
+import WritingScene from "../components/WritingScene";
 import Alert from "../components/ui/Alert";
 import CopyButton from "../components/ui/CopyButton";
 import Dialog from "../components/ui/Dialog";
@@ -57,9 +54,11 @@ import PdfDropzone from "../components/ui/PdfDropzone";
 import ScoreRing from "../components/ui/ScoreRing";
 import Segmented from "../components/ui/Segmented";
 import Select from "../components/ui/Select";
+import { Loading, WorkspaceSkeleton } from "../components/ui/Skeletons";
 import SubjectBadge from "../components/ui/SubjectBadge";
+import TabStrip from "../components/ui/TabStrip";
 import TactileButton from "../components/ui/TactileButton";
-import { formatDate, formatUpcoming, plural, scoreTone, TONE_BAR } from "../components/ui/helpers";
+import { formatDate, formatUpcoming, plural, scoreTone, subjectStyle, TONE_BAR } from "../components/ui/helpers";
 import { confirmAction } from "../lib/confirm";
 import { buildStudyPath } from "../lib/studyPath";
 import { clearQuizDraft } from "../lib/quizDraft";
@@ -98,9 +97,9 @@ const ROW_MOTION = {
 };
 
 const ROW_CLASS =
-  "flex flex-col gap-4 p-4 transition-colors hover:bg-hover sm:p-5 md:flex-row md:items-center md:gap-8";
+  "open-row flex flex-col gap-4 py-5 md:flex-row md:items-center md:gap-8";
 
-const LIST_CLASS = "panel mt-5 divide-y divide-border overflow-hidden";
+const LIST_CLASS = "open-list mt-8";
 
 // Markdown → plain text, without its headings, tables and code
 function previewText(markdown) {
@@ -192,7 +191,7 @@ function Stepper({ id, value, onChange, min, max, disabled }) {
 
 function GeneratorPanel({ children, needsMaterial, onGoToDocuments }) {
   return (
-    <div className="panel mt-5 p-4 sm:p-5">
+    <div className="mt-5">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end">
         {children}
       </div>
@@ -212,7 +211,7 @@ function GeneratorPanel({ children, needsMaterial, onGoToDocuments }) {
 // Placeholder row shown while the AI writes something
 function GeneratingRow({ label }) {
   return (
-    <m.li {...ROW_MOTION} className="relative overflow-hidden p-5 sm:p-6">
+    <m.li {...ROW_MOTION} className="relative overflow-hidden py-6">
       <p role="status" className="flex items-center gap-3 font-display text-xl font-bold">
         <Sparkles size={22} className="shrink-0 animate-pulse text-brand-500" />
         {label}
@@ -292,25 +291,30 @@ function SubjectWorkspace() {
   const { subjectId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const { progress, subjects } = useOutletContext();
+  const study = useOutletContext();
+  const { progress, subjects } = study;
+  const isHere = (item) => Number(item.subject_id) === Number(subjectId);
   const weakTopics = (progress?.weak_topics || [])
-    .filter(
-      (topic) =>
-        Number(topic.subject_id) === Number(subjectId) &&
-        Number(topic.accuracy_percent) < 80
-    )
+    .filter((topic) => isHere(topic) && Number(topic.accuracy_percent) < 80)
     .slice(0, 5);
 
   const tabRefs = useRef([]);
 
-  const [subject, setSubject] = useState(null);
-  // The sidebar's copy fills the header until this page's own has loaded
-  const shownSubject = subject || subjects.find((item) => String(item.id) === subjectId);
+  const subject = subjects.find((item) => String(item.id) === subjectId);
 
-  const [documents, setDocuments] = useState([]);
-  const [summaries, setSummaries] = useState([]);
-  const [quizzes, setQuizzes] = useState([]);
-  const [flashcardDecks, setFlashcardDecks] = useState([]);
+  // All from the shared cache, so a subject seen before opens at once.
+  // The summary reader needs the same array between renders.
+  const summaries = useMemo(
+    () => study.summaries.filter((summary) => Number(summary.subject_id) === Number(subjectId)),
+    [study.summaries, subjectId]
+  );
+  const subjectDocuments = study.documents.filter(isHere);
+  const quizzes = study.quizzes.filter(isHere);
+  const flashcardDecks = study.decks.filter(isHere);
+
+  // Not in the list yet may only mean the list is out of date
+  const loading = study.loading || (!subject && !study.error && study.checkingSubjects);
+  const loadError = !subject && (study.error?.message || "Subject not found.");
 
   const [summaryScope, setSummaryScope] = useState("subject");
   const [summaryType, setSummaryType] = useState("short");
@@ -323,7 +327,6 @@ function SubjectWorkspace() {
   const [flashcardScope, setFlashcardScope] = useState("subject");
   const [numCards, setNumCards] = useState(10);
 
-  const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState(null);
   const [generatingSummary, setGeneratingSummary] = useState(false);
   const [deletingSummaryId, setDeletingSummaryId] = useState(null);
@@ -341,7 +344,6 @@ function SubjectWorkspace() {
   const [viewing, setViewing] = useState(null);
   const closeViewer = useCallback(() => setViewing(null), []);
 
-
   // Which side the next panel comes in from
   const [direction, setDirection] = useState(1);
 
@@ -358,29 +360,7 @@ function SubjectWorkspace() {
     setSearchParams(tabId === "path" ? {} : { tab: tabId }, { replace: true });
   }
 
-  // On phones the tab bar scrolls sideways; keep the active tab visible
-  useEffect(() => {
-    const tab = tabRefs.current[TABS.findIndex((item) => item.id === activeTab)];
-
-    tab?.parentElement.scrollTo({ left: tab.offsetLeft - 20 });
-  }, [activeTab, loading]);
-
-  const subjectDocuments = useMemo(() => {
-    return documents.filter(
-      (document) =>
-        Number(document.subject_id) === Number(subjectId)
-    );
-  }, [documents, subjectId]);
-
-  const documentNameById = useMemo(() => {
-    const map = {};
-
-    for (const document of subjectDocuments) {
-      map[document.id] = document.filename;
-    }
-
-    return map;
-  }, [subjectDocuments]);
+  const documentNameById = Object.fromEntries(subjectDocuments.map((document) => [document.id, document.filename]));
 
   function summarySourceLabel(summary) {
     if (!summary.document_id) {
@@ -392,65 +372,6 @@ function SubjectWorkspace() {
       "Deleted document"
     );
   }
-
-  useEffect(() => {
-    // Ignore responses that arrive after the user has already
-    // switched to a different subject.
-    let cancelled = false;
-
-    async function loadWorkspace() {
-      try {
-        setError("");
-
-        const [subjectData, documentsData, summariesData, quizzesData, decksData] =
-          await Promise.all([
-            getSubject(subjectId),
-            getDocuments(),
-            getSummaries(subjectId),
-            getQuizzes(subjectId),
-            getFlashcardDecks(subjectId),
-          ]);
-
-        if (cancelled) {
-          return;
-        }
-
-        setSubject(subjectData.subject);
-        setDocuments(documentsData.documents || []);
-        setSummaries(summariesData.summaries || []);
-        setQuizzes(quizzesData.quizzes || []);
-        setFlashcardDecks(decksData.decks || []);
-      } catch (err) {
-        if (!cancelled) {
-          setError(
-            err.message ||
-              "Could not load subject workspace."
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    }
-
-    loadWorkspace();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [subjectId]);
-
-  // Keep the sidebar and Home in step with changes made here
-  const contentKey = [documents, summaries, quizzes, flashcardDecks]
-    .map((items) => items.length)
-    .join();
-
-  useEffect(() => {
-    if (!loading) {
-      refreshStudyData();
-    }
-  }, [loading, contentKey]);
 
   function resetMessages() {
     setError("");
@@ -464,9 +385,7 @@ function SubjectWorkspace() {
 
       await uploadPdf(file, subjectId);
 
-      const documentsData = await getDocuments();
-
-      setDocuments(documentsData.documents || []);
+      await refreshStudyData();
 
       return true;
     } catch (err) {
@@ -498,11 +417,8 @@ function SubjectWorkspace() {
 
       setViewing(null);
 
-      setDocuments((current) =>
-        current.filter(
-          (item) => item.id !== document.id
-        )
-      );
+      updateList("documents", (current) => current.filter((item) => item.id !== document.id));
+      refreshStudyData();
 
       setSuccess(`${document.filename} deleted.`);
     } catch (err) {
@@ -531,10 +447,8 @@ function SubjectWorkspace() {
         summaryType
       );
 
-      setSummaries((current) => [
-        result.summary,
-        ...current,
-      ]);
+      updateList("summaries", (current) => [{ ...result.summary, subject_id: Number(subjectId) }, ...current]);
+      refreshStudyData();
 
       setReadingSummaryId(result.summary.id);
 
@@ -568,11 +482,8 @@ function SubjectWorkspace() {
 
       await deleteSummary(summaryId);
 
-      setSummaries((current) =>
-        current.filter(
-          (summary) => summary.id !== summaryId
-        )
-      );
+      updateList("summaries", (current) => current.filter((summary) => summary.id !== summaryId));
+      refreshStudyData();
     } catch (err) {
       setError(
         err.message ||
@@ -600,15 +511,17 @@ function SubjectWorkspace() {
         numWritten
       );
 
-      setQuizzes((current) => [
+      updateList("quizzes", (current) => [
         {
           ...result.quiz,
+          subject_id: Number(subjectId),
           total_questions: result.quiz.questions.length,
           total_attempts: 0,
           best_score_percent: null,
         },
         ...current,
       ]);
+      refreshStudyData();
 
       setSuccess(
         `Quiz generated for ${result.source}.`
@@ -641,11 +554,8 @@ function SubjectWorkspace() {
       await deleteQuiz(quizId);
       clearQuizDraft(quizId);
 
-      setQuizzes((current) =>
-        current.filter(
-          (quiz) => quiz.id !== quizId
-        )
-      );
+      updateList("quizzes", (current) => current.filter((quiz) => quiz.id !== quizId));
+      refreshStudyData();
     } catch (err) {
       setError(
         err.message ||
@@ -663,9 +573,7 @@ function SubjectWorkspace() {
 
       const result = await startExam(subjectId, 15, examMinutes);
 
-      navigate(
-        `/subjects/${subjectId}/quizzes/${result.quiz.id}`
-      );
+      navigate(`/subjects/${subjectId}/quizzes/${result.quiz.id}`, { viewTransition: true });
     } catch (err) {
       setError(
         err.message ||
@@ -691,15 +599,17 @@ function SubjectWorkspace() {
         numCards
       );
 
-      setFlashcardDecks((current) => [
+      updateList("decks", (current) => [
         {
           ...result.deck,
+          subject_id: Number(subjectId),
           total_cards: result.deck.cards.length,
           known_cards: 0,
           due_cards: result.deck.cards.length,
         },
         ...current,
       ]);
+      refreshStudyData();
 
       setSuccess(
         `Flashcards generated for ${result.source}.`
@@ -731,11 +641,8 @@ function SubjectWorkspace() {
 
       await deleteFlashcardDeck(deckId);
 
-      setFlashcardDecks((current) =>
-        current.filter(
-          (deck) => deck.id !== deckId
-        )
-      );
+      updateList("decks", (current) => current.filter((deck) => deck.id !== deckId));
+      refreshStudyData();
     } catch (err) {
       setError(
         err.message ||
@@ -794,8 +701,8 @@ function SubjectWorkspace() {
                 <DocumentRow
                   key={document.id}
                   document={document}
-                  onAsk={() => navigate(`/ai-assistant?document=${document.id}`)}
-                  onView={() => setViewing({ document_id: document.id, filename: document.filename, page: 1, snippet: null })}
+                  onAsk={() => navigate(`/ai-assistant?document=${document.id}`, { viewTransition: true })}
+                  onView={(from) => setViewing({ document_id: document.id, filename: document.filename, page: 1, snippet: null, from })}
                   onDelete={() => handleDeleteDocument(document)}
                   deleting={deletingId === document.id}
                 />
@@ -902,33 +809,23 @@ function SubjectWorkspace() {
   function renderQuizzes() {
     return (
       <>
-        <section className="flex flex-col gap-5 rounded-3xl bg-primary p-6 text-white sm:flex-row sm:items-center sm:justify-between sm:p-8">
+        <section className="lit-band flex flex-col gap-6 py-7 sm:flex-row sm:items-center sm:justify-between sm:py-8">
           <div className="flex items-start gap-5">
-            <GraduationCap size={40} strokeWidth={1.6} className="shrink-0 max-sm:hidden" />
+            <GraduationCap size={40} strokeWidth={1.6} className="shrink-0 text-brand-500 max-sm:hidden" />
             <div>
               <h2 className="text-2xl font-bold">Sit a practice exam</h2>
-              <p className="mt-1 max-w-lg text-white/95">
+              <p className="mt-1 max-w-lg text-foreground-soft">
                 15 questions across the whole subject, weighted toward topics you've struggled with.
               </p>
 
-              <div role="group" aria-label="Time limit" className="mt-4 flex flex-wrap gap-2">
-                {EXAM_TIMES.map((option) => (
-                  <button
-                    key={option.label}
-                    type="button"
-                    aria-pressed={option.value === examMinutes}
-                    onClick={() => setExamMinutes(option.value)}
-                    disabled={startingExam}
-                    className={`h-10 rounded-xl px-3.5 text-[15px] font-semibold transition-colors ${
-                      option.value === examMinutes
-                        ? "bg-white text-ink"
-                        : "bg-white/15 text-white hover:bg-white/25"
-                    }`}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
+              <Segmented
+                label="Time limit"
+                options={EXAM_TIMES}
+                value={examMinutes}
+                onChange={setExamMinutes}
+                disabled={startingExam}
+                className="mt-5 sm:w-fit"
+              />
             </div>
           </div>
           <TactileButton
@@ -940,7 +837,7 @@ function SubjectWorkspace() {
             disabled={noMaterial}
             className="shrink-0"
           >
-            {startingExam ? "Preparing exam..." : "Start exam"}
+            {startingExam ? "Writing your exam..." : "Start exam"}
           </TactileButton>
         </section>
 
@@ -1002,6 +899,7 @@ function SubjectWorkspace() {
                   <m.li key={quiz.id} {...ROW_MOTION} className={ROW_CLASS}>
                     <div className="flex min-w-0 flex-1 items-center gap-5">
                       <ScoreRing
+                        id={`quiz:${quiz.id}`}
                         value={attempted ? quiz.best_score_percent : null}
                         size={60}
                         stroke={10}
@@ -1009,7 +907,9 @@ function SubjectWorkspace() {
                       />
 
                       <div className="min-w-0">
-                        <h3 className="break-words text-lg font-bold">{quiz.title}</h3>
+                        <h3 className="break-words text-lg font-bold">
+                          <SharedTitle to={`/subjects/${subjectId}/quizzes/${quiz.id}`}>{quiz.title}</SharedTitle>
+                        </h3>
                         <p className="mt-0.5 text-[15px] text-foreground-soft">
                           {quiz.is_exam ? "Exam, " : ""}
                           {plural(quiz.total_questions, "question")}
@@ -1024,7 +924,7 @@ function SubjectWorkspace() {
                         size="sm"
                         variant={attempted ? "secondary" : "primary"}
                         icon={Play}
-                        onClick={() => navigate(`/subjects/${subjectId}/quizzes/${quiz.id}`)}
+                        onClick={() => navigate(`/subjects/${subjectId}/quizzes/${quiz.id}`, { viewTransition: true })}
                       >
                         {attempted ? "Retake" : "Start"}
                       </TactileButton>
@@ -1103,7 +1003,9 @@ function SubjectWorkspace() {
                   <m.li key={deck.id} {...ROW_MOTION} className={ROW_CLASS}>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <h3 className="min-w-0 break-words text-lg font-bold">{deck.title}</h3>
+                        <h3 className="min-w-0 break-words text-lg font-bold">
+                          <SharedTitle to={`/subjects/${subjectId}/flashcards/${deck.id}`}>{deck.title}</SharedTitle>
+                        </h3>
                         {due > 0 && (
                           <span className="rounded-full bg-marker px-2.5 py-0.5 text-sm font-bold text-ink">
                             {due} due today
@@ -1123,7 +1025,7 @@ function SubjectWorkspace() {
                         size="sm"
                         variant={due === 0 ? "secondary" : "primary"}
                         icon={due === 0 ? CheckCircle2 : Play}
-                        onClick={() => navigate(`/subjects/${subjectId}/flashcards/${deck.id}`)}
+                        onClick={() => navigate(`/subjects/${subjectId}/flashcards/${deck.id}`, { viewTransition: true })}
                       >
                         {due === 0 ? "Practise" : "Study"}
                       </TactileButton>
@@ -1157,12 +1059,13 @@ function SubjectWorkspace() {
     const goTo = (stage) => selectTab(stage.tab);
 
     return (
-      <div className="space-y-5">
-        <div className="panel p-5 sm:p-8">
+      <div className="space-y-10">
+        <div className="sm:px-4">
           <LearningPath
+            id={Number(subjectId)}
             stages={path.stages}
             currentKey={path.next?.key}
-            label={`Learning path for ${shownSubject?.name}`}
+            label={`Learning path for ${subject?.name}`}
             onSelect={goTo}
           />
         </div>
@@ -1170,7 +1073,7 @@ function SubjectWorkspace() {
         <NextStep path={path} onGo={goTo} />
 
         {weakTopics.length > 0 && (
-          <section className="panel p-5 sm:p-7">
+          <section>
             <h2 className="mb-3 text-xl font-bold">Topics to strengthen</h2>
             <BarRows
               label="Quiz accuracy by topic"
@@ -1198,11 +1101,11 @@ function SubjectWorkspace() {
   };
 
   return (
-    <div>
+    <div style={subjectStyle(subjectId)}>
       <PageHeader
-        badge={shownSubject && <SubjectBadge subject={shownSubject} className="h-14 w-14 text-xl sm:h-18 sm:w-18 sm:text-2xl" />}
-        title={shownSubject?.name || "Subject"}
-        description={shownSubject?.description}
+        badge={subject && <SubjectBadge subject={subject} className="h-14 w-14 text-xl sm:h-18 sm:w-18 sm:text-2xl" />}
+        title={subject?.name || "Subject"}
+        description={subject?.description}
         actions={
           !loading &&
           subject && (
@@ -1220,61 +1123,58 @@ function SubjectWorkspace() {
 
       <PageBody>
         {loading ? (
-          <div className="space-y-5" aria-busy="true">
-            <div className="skeleton h-15" />
-            <div className="skeleton h-80" />
-          </div>
-        ) : error && !subject ? (
-          <Alert>{error}</Alert>
+          <Loading label="Loading this subject">
+            <WorkspaceSkeleton tab={activeTab} />
+          </Loading>
+        ) : loadError ? (
+          <Alert onRetry={refreshStudyData}>{loadError}</Alert>
         ) : (
           <>
-            <div
-              role="tablist"
-              aria-label="Study studio sections"
-              className="panel sticky top-17 z-20 flex gap-1 overflow-x-auto p-1.5 [scrollbar-width:none] lg:top-3"
-            >
-              {TABS.map((tab, index) => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.id;
-                const count = tabCounts[tab.id];
+            <div className="dock sticky top-17 z-20 overflow-hidden rounded-2xl border lg:top-3">
+              <TabStrip label="Study studio sections" active={activeTab}>
+                {TABS.map((tab, index) => {
+                  const Icon = tab.icon;
+                  const active = activeTab === tab.id;
+                  const count = tabCounts[tab.id];
 
-                return (
-                  <button
-                    key={tab.id}
-                    ref={(element) => {
-                      tabRefs.current[index] = element;
-                    }}
-                    type="button"
-                    role="tab"
-                    id={`studio-tab-${tab.id}`}
-                    aria-selected={active}
-                    aria-controls={`studio-panel-${tab.id}`}
-                    tabIndex={active ? 0 : -1}
-                    onClick={() => selectTab(tab.id)}
-                    onKeyDown={(event) => handleTabKeyDown(event, index)}
-                    className={`relative flex h-11 shrink-0 grow items-center justify-center whitespace-nowrap rounded-xl px-4 font-semibold transition-colors ${
-                      active ? "text-white" : "text-foreground-soft hover:bg-foreground/5 hover:text-foreground"
-                    }`}
-                  >
-                    {active && (
-                      <m.span
-                        layoutId="studio-tab"
-                        className="absolute inset-0 rounded-xl bg-primary"
-                        transition={{ type: "spring", stiffness: 420, damping: 36 }}
-                      />
-                    )}
-                    <span className="relative flex items-center gap-2">
-                      <Icon size={18} />
-                      {tab.label}
-                      {tab.id === "flashcards" && dueCards > 0 ? (
-                        <span className="rounded-full bg-marker px-2 text-sm font-bold tabular-nums text-ink">{dueCards} due</span>
-                      ) : count > 0 && (
-                        <span className={`text-sm font-normal tabular-nums ${active ? "text-white" : "text-muted-foreground"}`}>{count}</span>
+                  return (
+                    <button
+                      key={tab.id}
+                      ref={(element) => {
+                        tabRefs.current[index] = element;
+                      }}
+                      type="button"
+                      role="tab"
+                      id={`studio-tab-${tab.id}`}
+                      aria-selected={active}
+                      aria-controls={`studio-panel-${tab.id}`}
+                      tabIndex={active ? 0 : -1}
+                      onClick={() => selectTab(tab.id)}
+                      onKeyDown={(event) => handleTabKeyDown(event, index)}
+                      className={`relative flex h-11 shrink-0 grow items-center justify-center whitespace-nowrap rounded-xl px-4 font-semibold transition-colors ${
+                        active ? "text-white" : "text-foreground-soft hover:bg-foreground/5 hover:text-foreground"
+                      }`}
+                    >
+                      {active && (
+                        <m.span
+                          layoutId="studio-tab"
+                          className="absolute inset-0 rounded-xl bg-subject"
+                          transition={{ type: "spring", stiffness: 420, damping: 36 }}
+                        />
                       )}
-                    </span>
-                  </button>
-                );
-              })}
+                      <span className="relative flex items-center gap-2">
+                        <Icon size={18} />
+                        {tab.label}
+                        {tab.id === "flashcards" && dueCards > 0 ? (
+                          <span className="rounded-full bg-marker px-2 text-sm font-bold tabular-nums text-ink">{dueCards} due</span>
+                        ) : count > 0 && (
+                          <span className={`text-sm font-normal tabular-nums ${active ? "text-white" : "text-muted-foreground"}`}>{count}</span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </TabStrip>
             </div>
 
             <AnimatePresence initial={false}>
@@ -1332,6 +1232,12 @@ function SubjectWorkspace() {
           </>
         )}
       </PageBody>
+
+      <WritingScene
+        open={startingExam}
+        title="Writing your exam"
+        detail={`Reading every lecture in ${subject?.name || "this subject"} to write 15 questions.`}
+      />
 
       <AnimatePresence>
         {readingIndex >= 0 && (
