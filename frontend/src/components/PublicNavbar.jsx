@@ -1,9 +1,13 @@
-import { useEffect, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { AnimatePresence, m, useScroll, useSpring, useTransform } from "framer-motion";
 import { Menu, X } from "lucide-react";
 
+import { useMagnet } from "../lib/useMagnet";
 import Logo from "./Logo";
 import ThemeToggle from "./ThemeToggle";
+import TactileButton from "./ui/TactileButton";
+import "./nav.css";
 
 const NAV_ITEMS = [
   { label: "Home", path: "/" },
@@ -11,119 +15,145 @@ const NAV_ITEMS = [
   { label: "Contact", path: "/contact" },
 ];
 
-function PublicNavbar() {
-  const location = useLocation();
-
-  const [mobileOpen, setMobileOpen] = useState(false);
-
-  useEffect(() => {
-    setMobileOpen(false);
-  }, [location.pathname]);
-
-  function isActive(path) {
-    return location.pathname === path;
-  }
+// Leans toward the pointer, with a glow that follows it
+function DockLink({ label, path, active }) {
+  const magnet = useMagnet(0.16);
 
   return (
-    <header className="sticky top-0 z-40 border-b border-border bg-page/95 backdrop-blur">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+    <m.span {...magnet}>
+      <Link
+        to={path}
+        aria-current={active ? "page" : undefined}
+        onPointerMove={(event) => {
+          const box = event.currentTarget.getBoundingClientRect();
 
-        <Link to="/" className="shrink-0">
-          <Logo size="sm" />
+          event.currentTarget.style.setProperty("--glow-x", `${event.clientX - box.left}px`);
+        }}
+        className={`dock-link ${active ? "text-white" : "text-foreground-soft hover:text-foreground"}`}
+      >
+        {active && (
+          <m.span
+            layoutId="dock-pill"
+            transition={{ type: "spring", stiffness: 380, damping: 30 }}
+            style={{ borderRadius: 999 }}
+            className="liquid-pill"
+          />
+        )}
+        <span className="relative">{label}</span>
+      </Link>
+    </m.span>
+  );
+}
+
+// Navigation for the pages outside the workspace: a glass dock that floats
+// over the page and draws in as you scroll. Someone already signed in gets
+// a way back in instead of the sign-up buttons.
+function PublicNavbar() {
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const [open, setOpen] = useState(false);
+
+  const { scrollY } = useScroll();
+  // 0 at the top of the page, 1 once it has scrolled a little
+  const depth = useSpring(useTransform(scrollY, [0, 180], [0, 1]), { stiffness: 220, damping: 32 });
+  const maxWidth = useTransform(depth, [0, 1], [920, 780]);
+  const paddingBlock = useTransform(depth, [0, 1], [10, 5]);
+
+  const signedIn = Boolean(localStorage.getItem("access_token"));
+  const items = signedIn ? NAV_ITEMS.slice(1) : NAV_ITEMS;
+
+  return (
+    // layoutRoot: the header is fixed, so scrolling mustn't move the pill
+    <m.header layoutRoot className="pointer-events-none fixed inset-x-0 top-3 z-40 px-3 sm:top-4">
+      <m.div
+        style={{ "--depth": depth, maxWidth, paddingBlock }}
+        className="liquid-glass pointer-events-auto mx-auto flex items-center justify-between gap-3 rounded-full pl-3 pr-2.5"
+      >
+        <Link to="/" aria-label="StudyPilot home" className="rounded-full">
+          <Logo />
         </Link>
 
-        {/* Desktop nav */}
-        <nav className="hidden items-center gap-1 lg:flex">
-          {NAV_ITEMS.map((item) => (
-            <Link
-              key={item.path}
-              to={item.path}
-              className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
-                isActive(item.path)
-                  ? "bg-indigo-600/10 text-indigo-500"
-                  : "text-foreground-soft hover:bg-hover hover:text-foreground"
-              }`}
-            >
-              {item.label}
-            </Link>
+        <nav aria-label="Main" className="hidden gap-0.5 md:flex">
+          {items.map((item) => (
+            <DockLink key={item.path} {...item} active={item.path === pathname} />
           ))}
         </nav>
 
-        {/* Right side */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1">
+          <ThemeToggle />
 
-          <div className="hidden sm:block">
-            <ThemeToggle />
-          </div>
+          {signedIn ? (
+            <button type="button" onClick={() => navigate("/dashboard")} className="dock-cta">
+              <span className="sm:hidden">Open app</span>
+              <span className="max-sm:hidden">Back to studying</span>
+            </button>
+          ) : (
+            <>
+              <Link
+                to="/login"
+                className="hidden whitespace-nowrap rounded-full px-3 py-2 font-semibold transition-colors hover:bg-foreground/8 sm:block"
+              >
+                Sign in
+              </Link>
+              <button type="button" onClick={() => navigate("/register")} className="dock-cta max-sm:hidden">
+                Get started
+              </button>
+            </>
+          )}
 
-          <Link
-            to="/login"
-            className="hidden rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground-soft transition hover:bg-hover hover:text-foreground sm:block"
-          >
-            Login
-          </Link>
-
-          <Link
-            to="/register"
-            className="hidden rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-500 sm:block"
-          >
-            Register
-          </Link>
-
-          {/* Mobile hamburger */}
           <button
             type="button"
-            onClick={() => setMobileOpen((current) => !current)}
-            aria-label="Toggle menu"
-            className="flex h-10 w-10 items-center justify-center rounded-lg border border-border text-foreground-soft lg:hidden"
+            onClick={() => setOpen((current) => !current)}
+            aria-label={open ? "Close menu" : "Open menu"}
+            aria-expanded={open}
+            className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-foreground/8 md:hidden"
           >
-            {mobileOpen ? <X size={18} /> : <Menu size={18} />}
+            {open ? <X size={24} /> : <Menu size={24} />}
           </button>
-
         </div>
-      </div>
+      </m.div>
 
-      {/* Mobile menu */}
-      {mobileOpen && (
-        <div className="border-t border-border bg-page px-4 py-3 lg:hidden">
+      <AnimatePresence>
+        {open && (
+          <m.nav
+            aria-label="Main"
+            initial={{ opacity: 0, y: -14, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.97 }}
+            transition={{ type: "spring", stiffness: 420, damping: 32 }}
+            style={{ "--depth": 1.4 }}
+            className="liquid-glass pointer-events-auto mt-2 origin-top rounded-3xl p-3 md:hidden"
+          >
+            {items.map((item) => {
+              const active = item.path === pathname;
 
-          <nav className="flex flex-col gap-1">
-            {NAV_ITEMS.map((item) => (
-              <Link
-                key={item.path}
-                to={item.path}
-                className={`rounded-lg px-3 py-3 text-sm font-medium transition ${
-                  isActive(item.path)
-                    ? "bg-indigo-600/10 text-indigo-500"
-                    : "text-foreground-soft hover:bg-hover hover:text-foreground"
-                }`}
-              >
-                {item.label}
-              </Link>
-            ))}
+              return (
+                <Link
+                  key={item.path}
+                  to={item.path}
+                  onClick={() => setOpen(false)}
+                  aria-current={active ? "page" : undefined}
+                  className={`block rounded-2xl px-4 py-3.5 font-display text-xl font-bold ${active ? "bg-primary text-white" : "active:bg-foreground/8"}`}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
 
-            <Link
-              to="/login"
-              className="rounded-lg px-3 py-3 text-sm font-medium text-foreground-soft transition hover:bg-hover hover:text-foreground"
-            >
-              Login
-            </Link>
-
-            <Link
-              to="/register"
-              className="rounded-lg px-3 py-3 text-sm font-semibold text-indigo-500 transition hover:bg-hover"
-            >
-              Register
-            </Link>
-          </nav>
-
-          <div className="mt-3 border-t border-border pt-3">
-            <ThemeToggle />
-          </div>
-
-        </div>
-      )}
-    </header>
+            {!signedIn && (
+              <div className="mt-3 grid grid-cols-2 gap-3 pb-1">
+                <TactileButton variant="secondary" onClick={() => navigate("/login")} fullWidth>
+                  Sign in
+                </TactileButton>
+                <TactileButton onClick={() => navigate("/register")} fullWidth>
+                  Get started
+                </TactileButton>
+              </div>
+            )}
+          </m.nav>
+        )}
+      </AnimatePresence>
+    </m.header>
   );
 }
 

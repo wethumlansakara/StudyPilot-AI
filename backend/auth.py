@@ -33,6 +33,18 @@ if not JWT_SECRET_KEY:
     )
 
 
+# Comma-separated emails allowed to hold admin rights. Being listed
+# here is not enough on its own: anyone can type any email into the
+# sign-up form, so rights are only granted by running
+# `python grant_admin.py <email>`. Removing an email takes the rights
+# away at that person's next login.
+ADMIN_EMAILS = {
+    email.strip().lower()
+    for email in os.getenv("ADMIN_EMAILS", "").split(",")
+    if email.strip()
+}
+
+
 # ============================================================
 # PASSWORD HASHING
 # ============================================================
@@ -72,7 +84,8 @@ def verify_password(
 
 def create_access_token(
     user_id: int,
-    email: str
+    email: str,
+    minutes: int = ACCESS_TOKEN_EXPIRE_MINUTES
 ) -> str:
 
     now = datetime.now(
@@ -80,7 +93,7 @@ def create_access_token(
     )
 
     expiration = now + timedelta(
-        minutes=ACCESS_TOKEN_EXPIRE_MINUTES
+        minutes=minutes
     )
 
     payload = {

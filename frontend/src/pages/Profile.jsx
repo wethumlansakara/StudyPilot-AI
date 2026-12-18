@@ -1,14 +1,22 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, Calendar, Mail, ShieldCheck, User } from "lucide-react";
+import { AnimatePresence, m } from "framer-motion";
+import { CalendarDays, KeyRound, Layers, Mail, RotateCcw, ShieldCheck, Target, Trash2, User } from "lucide-react";
 
-import { deleteMyAccount, getCurrentUser } from "../api/api";
-import Navbar from "../components/Navbar";
+import { deleteMyAccount, getCurrentUser, getProgress } from "../api/api";
+import PageBody from "../components/PageBody";
+import PageHeader from "../components/PageHeader";
+import Alert from "../components/ui/Alert";
+import StatTiles from "../components/ui/StatTiles";
+import TactileButton from "../components/ui/TactileButton";
+import TextField from "../components/ui/TextField";
+import { formatDate, initials } from "../components/ui/helpers";
 
 function Profile() {
   const navigate = useNavigate();
 
   const [user, setUser] = useState(null);
+  const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -35,15 +43,17 @@ function Profile() {
     }
 
     loadUser();
+
+    // Study stats are a bonus: the profile still works without them
+    getProgress()
+      .then((progress) => setOverview(progress.overview || null))
+      .catch(() => {});
   }, []);
 
-  function formatDate(value) {
-    if (!value) return "";
-    return new Date(value).toLocaleDateString(undefined, {
-      year: "numeric",
-      month: "long",
-      day: "numeric",
-    });
+  function cancelDelete() {
+    setShowDeleteConfirm(false);
+    setDeletePassword("");
+    setDeleteError("");
   }
 
   async function handleDeleteAccount(event) {
@@ -71,171 +81,151 @@ function Profile() {
     }
   }
 
+  const averageScore =
+    overview?.average_score_percent !== null && overview?.average_score_percent !== undefined
+      ? Number(overview.average_score_percent)
+      : null;
+
+  const details = user && [
+    { icon: User, label: "Name", value: user.name },
+    { icon: Mail, label: "Email", value: user.email },
+    { icon: CalendarDays, label: "Member since", value: formatDate(user.created_at) },
+    { icon: ShieldCheck, label: "Role", value: user.is_admin ? "Administrator" : "Student" },
+  ];
+
   return (
-    <div className="min-h-screen bg-page text-foreground">
-      <Navbar />
+    <div>
+      <PageHeader
+        width="max-w-5xl"
+        badge={
+          user && (
+            <span
+              aria-hidden="true"
+              className="flex h-16 w-16 shrink-0 items-center justify-center rounded-3xl bg-primary font-display text-2xl font-extrabold text-white sm:h-22 sm:w-22 sm:text-4xl"
+            >
+              {initials(user.name)}
+            </span>
+          )
+        }
+        title={user?.name || "Your account"}
+        description={user && `Learning with StudyPilot since ${formatDate(user.created_at)}`}
+      />
 
-      <main className="mx-auto max-w-2xl px-4 py-10 sm:px-6">
-
-        <p className="text-sm font-semibold uppercase tracking-widest text-indigo-500">
-          Profile
-        </p>
-
-        <h2 className="mt-2 text-3xl font-bold">
-          Your account
-        </h2>
-
+      <PageBody width="max-w-5xl">
         {loading ? (
-          <p className="mt-6 text-foreground-soft">
-            Loading your profile...
-          </p>
-        ) : error ? (
-          <div className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-            {error}
+          <div className="space-y-5" aria-busy="true">
+            <div className="skeleton h-32" />
+            <div className="skeleton h-64" />
           </div>
+        ) : error ? (
+          <Alert>{error}</Alert>
         ) : (
-          <>
+          <div className="space-y-5">
+            {overview && (
+              <StatTiles
+                className="lg:grid-cols-3! max-sm:[&>:last-child]:col-span-2 sm:grid-cols-3"
+                items={[
+                  { label: "Average score", icon: Target, value: averageScore, suffix: "%", caption: "Across graded quizzes" },
+                  { label: "Quiz attempts", icon: RotateCcw, value: Number(overview.total_quiz_attempts), caption: "Since you joined" },
+                  { label: "Cards known", icon: Layers, value: Number(overview.total_known_flashcards), caption: "Marked as Got it" },
+                ]}
+              />
+            )}
 
-            <div className="mt-8 rounded-2xl border border-border bg-surface p-8">
-
-              <div className="flex items-center gap-4">
-                <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-600/10 text-2xl font-bold text-indigo-500">
-                  {user.name?.charAt(0).toUpperCase()}
-                </div>
-
-                <div>
-                  <p className="text-xl font-semibold text-foreground">
-                    {user.name}
-                  </p>
-
-                  {user.is_admin && (
-                    <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-indigo-600/10 px-2.5 py-0.5 text-xs font-semibold text-indigo-500">
-                      <ShieldCheck size={12} />
-                      Admin
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className="mt-8 space-y-4 border-t border-border pt-6">
-
-                <div className="flex items-center gap-3 text-sm">
-                  <User size={16} className="text-muted-foreground" />
-                  <span className="text-muted-foreground">Name</span>
-                  <span className="ml-auto font-medium text-foreground">
-                    {user.name}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-3 text-sm">
-                  <Mail size={16} className="text-muted-foreground" />
-                  <span className="text-muted-foreground">Email</span>
-                  <span className="ml-auto font-medium text-foreground">
-                    {user.email}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-3 text-sm">
-                  <Calendar size={16} className="text-muted-foreground" />
-                  <span className="text-muted-foreground">Member since</span>
-                  <span className="ml-auto font-medium text-foreground">
-                    {formatDate(user.created_at)}
-                  </span>
-                </div>
-
-              </div>
-
-            </div>
-
-            {/* Danger Zone */}
-            <div className="mt-6 rounded-2xl border border-red-500/30 bg-red-500/5 p-8">
-
-              <div className="flex items-center gap-2 text-red-400">
-                <AlertTriangle size={18} />
-                <p className="text-sm font-semibold uppercase tracking-wide">
-                  Danger Zone
-                </p>
-              </div>
-
-              <p className="mt-3 text-sm text-foreground-soft">
-                Permanently delete your account and all of your subjects,
-                study materials, summaries, quizzes and flashcards. This
-                cannot be undone.
-              </p>
-
-              {!showDeleteConfirm ? (
-                <button
-                  type="button"
-                  onClick={() => setShowDeleteConfirm(true)}
-                  className="mt-5 rounded-xl border border-red-500/40 bg-red-500/10 px-5 py-2.5 text-sm font-semibold text-red-400 transition hover:bg-red-500/20"
-                >
-                  Delete Account
-                </button>
-              ) : (
-                <form
-                  onSubmit={handleDeleteAccount}
-                  className="mt-5 space-y-3"
-                >
-
-                  <label
-                    htmlFor="delete-password"
-                    className="block text-sm font-medium text-foreground-soft"
-                  >
-                    Enter your password to confirm
-                  </label>
-
-                  <input
-                    id="delete-password"
-                    type="password"
-                    value={deletePassword}
-                    onChange={(event) =>
-                      setDeletePassword(event.target.value)
-                    }
-                    placeholder="Your password"
-                    disabled={deleting}
-                    className="w-full rounded-xl border border-border bg-page px-4 py-3 text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
-                  />
-
-                  {deleteError && (
-                    <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-sm text-red-400">
-                      {deleteError}
-                    </div>
-                  )}
-
-                  <div className="flex gap-3">
-                    <button
-                      type="submit"
-                      disabled={deleting}
-                      className="rounded-xl bg-red-500 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-red-400 disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      {deleting
-                        ? "Deleting..."
-                        : "Yes, delete my account"}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowDeleteConfirm(false);
-                        setDeletePassword("");
-                        setDeleteError("");
-                      }}
-                      disabled={deleting}
-                      className="rounded-xl border border-border px-5 py-2.5 text-sm font-semibold text-foreground-soft transition hover:bg-hover disabled:opacity-60"
-                    >
-                      Cancel
-                    </button>
+            <section className="panel px-5 py-5 sm:px-7 sm:py-6">
+              <h2 className="text-xl font-bold">Account details</h2>
+              <dl className="mt-2 divide-y divide-border">
+                {details.map(({ icon: Icon, label, value }) => (
+                  <div key={label} className="grid grid-cols-1 gap-x-4 gap-y-1 py-4 sm:grid-cols-[13rem_1fr] sm:items-center">
+                    <dt className="flex items-center gap-3 text-foreground-soft">
+                      <Icon size={18} className="text-muted-foreground" />
+                      {label}
+                    </dt>
+                    <dd className="min-w-0 break-words font-semibold max-sm:pl-7.5">{value}</dd>
                   </div>
+                ))}
+              </dl>
+            </section>
 
-                </form>
-              )}
+            <section className="panel border-rose-500/40! p-5 sm:p-7">
+              <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 className="text-xl font-bold">Delete account</h2>
+                  <p className="mt-1 max-w-xl text-foreground-soft">
+                    This permanently removes your account along with every subject,
+                    PDF, summary, quiz and flashcard. It can't be undone.
+                  </p>
+                </div>
 
-            </div>
+                {!showDeleteConfirm && (
+                  <TactileButton
+                    variant="danger"
+                    icon={Trash2}
+                    onClick={() => setShowDeleteConfirm(true)}
+                    className="shrink-0"
+                  >
+                    Delete account
+                  </TactileButton>
+                )}
+              </div>
 
-          </>
+              <AnimatePresence initial={false}>
+                {showDeleteConfirm && (
+                  <m.form
+                    key="confirm"
+                    onSubmit={handleDeleteAccount}
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: "auto" }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={{ type: "spring", stiffness: 260, damping: 30 }}
+                    className="-mx-1 overflow-hidden"
+                  >
+                    <div className="max-w-md space-y-4 p-1 pb-2 pt-5">
+                      <TextField
+                        id="delete-password"
+                        label="Enter your password to confirm"
+                        icon={KeyRound}
+                        type="password"
+                        value={deletePassword}
+                        onChange={(event) =>
+                          setDeletePassword(event.target.value)
+                        }
+                        placeholder="Your password"
+                        autoComplete="current-password"
+                        disabled={deleting}
+                        autoFocus
+                      />
+
+                      {deleteError && <Alert>{deleteError}</Alert>}
+
+                      <div className="flex flex-col-reverse gap-3 sm:flex-row">
+                        <TactileButton
+                          variant="secondary"
+                          onClick={cancelDelete}
+                          disabled={deleting}
+                        >
+                          Cancel
+                        </TactileButton>
+
+                        <TactileButton
+                          type="submit"
+                          variant="danger"
+                          icon={Trash2}
+                          loading={deleting}
+                        >
+                          {deleting
+                            ? "Deleting..."
+                            : "Yes, delete my account"}
+                        </TactileButton>
+                      </div>
+                    </div>
+                  </m.form>
+                )}
+              </AnimatePresence>
+            </section>
+          </div>
         )}
-
-      </main>
+      </PageBody>
     </div>
   );
 }

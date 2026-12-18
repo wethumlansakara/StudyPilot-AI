@@ -1,21 +1,213 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { ChevronLeft } from "lucide-react";
+import { AnimatePresence, m, useMotionValue, useTransform } from "framer-motion";
+import {
+  ArrowLeft,
+  CalendarClock,
+  Check,
+  Flame,
+  RefreshCcw,
+  RotateCcw,
+  Shuffle,
+  SkipForward,
+} from "lucide-react";
 
 import { getFlashcardDeck, updateFlashcardStatus } from "../api/api";
-import Navbar from "../components/Navbar";
+import { refreshStudyData } from "../api/queries";
+import PageBody from "../components/PageBody";
+import FocusHeader from "../components/shell/FocusHeader";
 import MarkdownContent from "../components/MarkdownContent";
+import Alert from "../components/ui/Alert";
+import Confetti from "../components/ui/Confetti";
+import TactileButton from "../components/ui/TactileButton";
+import ScoreRing from "../components/ui/ScoreRing";
+import Figures from "../components/ui/Figures";
+import Kbd from "../components/ui/Kbd";
+import { formatUpcoming, isTypingTarget, plural, TONE_TEXT } from "../components/ui/helpers";
+
+// How a card leaves the stage: right for "Got it" (+1), left for
+// "Still learning" (-1), up for a skip (0).
+const CARD_VARIANTS = {
+  enter: { opacity: 0, y: 46, scale: 0.92 },
+  center: {
+    opacity: 1,
+    x: 0,
+    y: 0,
+    scale: 1,
+    transition: { type: "spring", stiffness: 260, damping: 26 },
+  },
+  exit: (direction) => ({
+    opacity: 0,
+    x: direction * 560,
+    y: direction === 0 ? -60 : 30,
+    transition: { duration: 0.35, ease: [0.4, 0, 0.2, 1] },
+  }),
+};
+
+// How far, or how fast, a card has to be thrown to count as an answer
+const SWIPE_DISTANCE = 110;
+const SWIPE_SPEED = 650;
+
+function inOrder(count) {
+  return Array.from({ length: count }, (_, index) => index);
+}
+
+// Where the cards to review today are in the deck
+function dueIndices(cards) {
+  return inOrder(cards.length).filter((index) => cards[index].is_due);
+}
+
+function shuffled(items) {
+  const copy = [...items];
+
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+
+  return copy;
+}
+
+// One side of the flip card. Solid (not frosted) because
+// backdrop-filter doesn't work inside a preserve-3d context.
+function CardFace({ side, card }) {
+  const isBack = side === "back";
+
+  return (
+    <div
+      className={`absolute inset-0 flex flex-col overflow-hidden rounded-[1.75rem] border-2 bg-surface p-6 shadow-[var(--overlay-shadow)] [backface-visibility:hidden] sm:p-9 ${
+        isBack ? "border-emerald-500/60 [transform:rotateY(180deg)]" : "border-border"
+      }`}
+    >
+      <div className="flex items-center justify-between">
+        <span
+          className={`font-display text-lg font-bold ${
+            isBack
+              ? "text-emerald-700 dark:text-emerald-400"
+              : "text-brand-500"
+          }`}
+        >
+          {isBack ? "Answer" : "Question"}
+        </span>
+
+        {card.is_known && (
+          <span className="flex items-center gap-1.5 text-sm font-semibold text-emerald-700 dark:text-emerald-400">
+            <Check size={15} strokeWidth={3} />
+            Known
+          </span>
+        )}
+      </div>
+
+      {/* m-auto centres short text and still lets long text scroll */}
+      <div className="mt-4 flex min-h-0 flex-1 overflow-y-auto text-center">
+        <MarkdownContent
+          content={isBack ? card.answer : card.question}
+          className={`m-auto [&_p]:text-balance [&_p]:text-foreground ${
+            isBack
+              ? "[&_p]:text-xl [&_p]:leading-relaxed sm:[&_p]:text-2xl"
+              : "[&_p]:font-display [&_p]:text-2xl [&_p]:font-bold [&_p]:leading-snug sm:[&_p]:text-3xl"
+          }`}
+        />
+      </div>
+
+      <p className="mt-4 text-center text-sm text-muted-foreground">
+        {isBack ? "Tap to see the question" : "Tap or press Space to reveal"}
+      </p>
+    </div>
+  );
+}
+
+// The card on top: click to flip, or throw it right for "Got it" and left
+// for "Still learning"
+function StudyCard({ card, flipped, direction, onFlip, onSwipe }) {
+  const x = useMotionValue(0);
+  const rotate = useTransform(x, [-400, 400], [-16, 16]);
+  const gotIt = useTransform(x, [24, SWIPE_DISTANCE], [0, 1]);
+  const learning = useTransform(x, [-SWIPE_DISTANCE, -24], [1, 0]);
+  const dragged = useRef(false);
+
+  return (
+    <m.div
+      custom={direction}
+      variants={CARD_VARIANTS}
+      initial="enter"
+      animate="center"
+      exit="exit"
+      style={{ x, rotate }}
+      drag="x"
+      dragSnapToOrigin
+      onPointerDownCapture={() => {
+        dragged.current = false;
+      }}
+      onDragStart={() => {
+        dragged.current = true;
+      }}
+      onDragEnd={(_, { offset, velocity }) => {
+        if (Math.abs(offset.x) > SWIPE_DISTANCE || Math.abs(velocity.x) > SWIPE_SPEED) {
+          onSwipe(offset.x > 0);
+        }
+      }}
+      className="absolute inset-0 cursor-grab active:cursor-grabbing"
+    >
+      <div
+        role="button"
+        tabIndex={0}
+        aria-label={flipped ? "Show the question" : "Reveal the answer"}
+        // Letting go of a dragged card isn't a click on it
+        onClick={() => !dragged.current && onFlip()}
+        onKeyDown={(event) => {
+          if (event.key === " " || event.key === "Enter") {
+            event.preventDefault();
+            onFlip();
+          }
+        }}
+        className="h-full w-full rounded-[1.75rem] perspective-[1400px]"
+      >
+        <m.div
+          className="relative h-full w-full preserve-3d"
+          initial={false}
+          animate={{ rotateY: flipped ? 180 : 0 }}
+          transition={{ type: "spring", stiffness: 220, damping: 22, mass: 0.9 }}
+        >
+          <CardFace side="front" card={card} />
+          <CardFace side="back" card={card} />
+        </m.div>
+      </div>
+
+      <m.span
+        aria-hidden="true"
+        style={{ opacity: gotIt }}
+        className="pointer-events-none absolute -top-4 left-6 flex -rotate-6 items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 font-display text-lg font-bold text-white"
+      >
+        <Check size={20} strokeWidth={3} />
+        Got it
+      </m.span>
+      <m.span
+        aria-hidden="true"
+        style={{ opacity: learning }}
+        className="pointer-events-none absolute -top-4 right-6 flex rotate-6 items-center gap-2 rounded-xl bg-amber-400 px-4 py-2 font-display text-lg font-bold text-ink"
+      >
+        <RefreshCcw size={18} />
+        Still learning
+      </m.span>
+    </m.div>
+  );
+}
 
 function FlashcardStudy() {
   const navigate = useNavigate();
   const { subjectId, deckId } = useParams();
 
   const [deck, setDeck] = useState(null);
-  const [currentIndex, setCurrentIndex] = useState(0);
+
+  // Study session: an ordering of card indices and a cursor into it
+  const [order, setOrder] = useState([]);
+  const [position, setPosition] = useState(0);
   const [flipped, setFlipped] = useState(false);
+  const [direction, setDirection] = useState(0);
+  const [sessionResults, setSessionResults] = useState({});
 
   const [loading, setLoading] = useState(true);
-  const [updating, setUpdating] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -26,6 +218,13 @@ function FlashcardStudy() {
         const data = await getFlashcardDeck(deckId);
 
         setDeck(data.deck);
+
+        // Start with today's queue, or the whole deck if nothing is due
+        const loaded = data.deck?.cards || [];
+        const due = dueIndices(loaded);
+
+        setOrder(due.length > 0 ? due : inOrder(loaded.length));
+        setPosition(0);
       } catch (err) {
         setError(
           err.message ||
@@ -39,185 +238,415 @@ function FlashcardStudy() {
     loadDeck();
   }, [deckId]);
 
-  const cards = deck?.cards || [];
-  const currentCard = cards[currentIndex];
+  const cards = useMemo(() => deck?.cards || [], [deck]);
+  const total = order.length;
+  const complete = total > 0 && position >= total;
+  const currentCard = complete ? null : cards[order[position]];
+  const remaining = Math.max(0, total - position - 1);
   const knownCount = cards.filter((card) => card.is_known).length;
 
-  function goTo(index) {
-    if (index < 0 || index >= cards.length) {
-      return;
-    }
+  const dueCount = cards.filter((card) => card.is_due).length;
+  const nextReview = cards
+    .map((card) => card.next_review_at)
+    .filter(Boolean)
+    .sort((a, b) => new Date(a) - new Date(b))[0];
 
-    setCurrentIndex(index);
-    setFlipped(false);
+  const marked = Object.values(sessionResults);
+  const gotItCount = marked.filter(Boolean).length;
+  const learningCount = marked.length - gotItCount;
+
+  // Consecutive "Got it"s leading up to the current card
+  let streak = 0;
+  for (let i = position - 1; i >= 0; i -= 1) {
+    if (sessionResults[cards[order[i]]?.id] !== true) break;
+    streak += 1;
   }
 
-  async function handleMark(isKnown) {
+  function startSession(newOrder) {
+    setOrder(newOrder);
+    setPosition(0);
+    setFlipped(false);
+    setDirection(0);
+    setSessionResults({});
+    setError("");
+  }
+
+  function advance(newDirection) {
+    setDirection(newDirection);
+    setFlipped(false);
+    setPosition((current) => current + 1);
+  }
+
+  function handleMark(isKnown) {
     if (!currentCard) {
       return;
     }
 
-    try {
-      setUpdating(true);
-      setError("");
-
-      const result = await updateFlashcardStatus(
-        deckId,
-        currentCard.id,
-        isKnown
-      );
-
+    const card = currentCard;
+    const updateCard = (changes) =>
       setDeck((current) => ({
         ...current,
-        cards: current.cards.map((card) =>
-          card.id === result.card.id
-            ? result.card
-            : card
+        cards: current.cards.map((item) =>
+          item.id === card.id ? { ...item, ...changes } : item
         ),
       }));
 
-      if (currentIndex < cards.length - 1) {
-        goTo(currentIndex + 1);
-      }
-    } catch (err) {
-      setError(
-        err.message ||
-          "Could not update flashcard."
-      );
-    } finally {
-      setUpdating(false);
-    }
+    setSessionResults((current) => ({ ...current, [card.id]: isKnown }));
+    updateCard({ is_known: isKnown, is_due: false });
+
+    // Move on immediately; the save happens in the background and
+    // is rolled back if it fails.
+    advance(isKnown ? 1 : -1);
+
+    updateFlashcardStatus(deckId, card.id, isKnown)
+      .then((data) => {
+        // Now with its next review date
+        updateCard(data.card);
+        refreshStudyData();
+      })
+      .catch((err) => {
+        updateCard({ is_known: card.is_known, is_due: card.is_due });
+
+        setError(
+          err.message ||
+            "Could not save your answer for a card. Please try it again."
+        );
+      });
   }
 
+  function handleBack() {
+    if (position === 0) {
+      return;
+    }
+
+    setDirection(0);
+    setFlipped(false);
+    setPosition((current) => current - 1);
+  }
+
+  // Space flips, 1 / ← = still learning, 2 / → = got it
+  useEffect(() => {
+    if (!currentCard) {
+      return undefined;
+    }
+
+    function handleKeyDown(event) {
+      if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+
+      const onControl = Boolean(
+        event.target?.closest?.("button, [role='button'], a")
+      );
+
+      if (event.key === " " || event.key === "Enter") {
+        // Focused buttons (and the card itself) handle these natively
+        if (onControl) return;
+        event.preventDefault();
+        setFlipped((current) => !current);
+      } else if (event.key === "1" || event.key === "ArrowLeft") {
+        event.preventDefault();
+        handleMark(false);
+      } else if (event.key === "2" || event.key === "ArrowRight") {
+        event.preventDefault();
+        handleMark(true);
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  });
+
+  const learningIndices = order.filter(
+    (index) => sessionResults[cards[index]?.id] === false
+  );
+
   return (
-    <div className="min-h-screen bg-page text-foreground">
-      <Navbar />
+    <div className="workspace min-h-dvh overflow-x-clip bg-page text-foreground">
+      <FocusHeader
+        backTo={`/subjects/${subjectId}?tab=flashcards`}
+        backLabel="Back to subject"
+        title={deck?.title || "Flashcards"}
+      />
 
-      {/* Main */}
-      <main className="mx-auto max-w-3xl px-4 py-10 sm:px-6">
-
+      <PageBody width="max-w-3xl">
         {loading ? (
-          <p className="text-foreground-soft">
-            Loading flashcards...
-          </p>
-        ) : error && !deck ? (
-          <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-red-400">
-            {error}
+          <div className="space-y-6" aria-busy="true">
+            <div className="skeleton h-24" />
+            <div className="skeleton mx-auto h-80 max-w-xl" />
           </div>
+        ) : error && !deck ? (
+          <Alert>{error}</Alert>
         ) : cards.length === 0 ? (
-          <div className="rounded-xl border border-border bg-surface px-5 py-8 text-center text-foreground-soft">
+          <div className="py-12 text-lg text-foreground-soft">
             This deck has no cards.
           </div>
         ) : (
           <>
 
-            <button
-              type="button"
-              onClick={() => navigate(`/subjects/${subjectId}`)}
-              className="mb-6 flex items-center gap-1 text-sm font-medium text-foreground-soft transition hover:text-foreground"
-            >
-              <ChevronLeft size={16} />
-              Back to Subject
-            </button>
+            {/* Session momentum */}
+            <div>
+              <div className="flex min-h-8 flex-wrap items-center justify-between gap-3">
+                <span className="font-display text-lg font-bold">
+                  {complete ? "Session complete" : `Card ${position + 1} of ${total}`}
+                </span>
 
-            <p className="text-sm font-semibold uppercase tracking-widest text-indigo-500">
-              Flashcards
-            </p>
+                <div className="flex items-center gap-2">
+                  <AnimatePresence>
+                    {streak >= 2 && (
+                      <m.span
+                        key="streak"
+                        initial={{ opacity: 0, scale: 0.6 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.6 }}
+                        className="flex items-center gap-1.5 rounded-full bg-marker px-3 py-1 text-sm font-bold text-ink"
+                      >
+                        <Flame size={15} />
+                        {streak} in a row
+                      </m.span>
+                    )}
+                  </AnimatePresence>
 
-            <h2 className="mt-2 text-3xl font-bold">
-              {deck.title}
-            </h2>
+                  {dueCount > 0 && (
+                    <span className="flex items-center gap-1.5 rounded-full bg-primary px-3 py-1 text-sm font-bold text-white">
+                      <CalendarClock size={15} />
+                      {dueCount} due today
+                    </span>
+                  )}
 
-            <div className="mt-3 flex items-center gap-4 text-sm text-foreground-soft">
-              <span>
-                Card {currentIndex + 1} of {cards.length}
-              </span>
+                  <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                    {knownCount}/{cards.length} known
+                  </span>
+                </div>
+              </div>
 
-              <span className="rounded-full bg-emerald-500/10 px-2.5 py-0.5 font-semibold text-emerald-500">
-                {knownCount}/{cards.length} known
-              </span>
+              <div
+                className="mt-3 flex h-2.5 gap-1"
+                role="progressbar"
+                aria-label="Session progress"
+                aria-valuemin={0}
+                aria-valuemax={total}
+                aria-valuenow={Math.min(position, total)}
+              >
+                {order.map((cardIndex, index) => {
+                  const result = sessionResults[cards[cardIndex]?.id];
+
+                  return (
+                    <m.span
+                      key={`${cardIndex}-${index}`}
+                      className={`flex-1 rounded-full ${
+                        result === true
+                          ? "bg-emerald-500"
+                          : result === false
+                          ? "bg-amber-400"
+                          : index === position
+                          ? "bg-primary"
+                          : "bg-foreground/10"
+                      }`}
+                      animate={{ scaleY: index === position ? 1.35 : 1 }}
+                      transition={{ type: "spring", stiffness: 400, damping: 22 }}
+                    />
+                  );
+                })}
+              </div>
             </div>
 
-            {error && (
-              <div className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-                {error}
-              </div>
+            {!complete && marked.length === 0 && dueCount < cards.length && (
+              <p className="mt-4 text-foreground-soft">
+                {dueCount === 0 ? (
+                  <>Nothing is due today. The next review is {formatUpcoming(nextReview)}, so this is extra practice.</>
+                ) : total === dueCount ? (
+                  <>
+                    Just the {plural(dueCount, "card")} due today.{" "}
+                    <button
+                      type="button"
+                      onClick={() => startSession(inOrder(cards.length))}
+                      className="font-semibold text-brand-500 underline-offset-4 hover:underline"
+                    >
+                      Study all {cards.length} instead
+                    </button>
+                  </>
+                ) : null}
+              </p>
             )}
 
-            {/* Card */}
-            <button
-              type="button"
-              onClick={() => setFlipped((current) => !current)}
-              className={`mt-8 flex min-h-64 w-full flex-col items-center justify-center rounded-2xl border p-8 text-center transition ${
-                currentCard.is_known
-                  ? "border-emerald-500/40 bg-emerald-500/5"
-                  : "border-border bg-surface"
-              }`}
-            >
-              <span className="text-xs font-semibold uppercase tracking-widest text-indigo-500">
-                {flipped ? "Answer" : "Question"}
-              </span>
+            {error && (
+              <Alert className="mt-4">{error}</Alert>
+            )}
 
-              <div className="mt-4 max-w-lg [&_p]:text-lg [&_p]:font-medium [&_p]:leading-snug [&_p]:text-foreground">
-                <MarkdownContent
-                  content={flipped ? currentCard.answer : currentCard.question}
+            {complete ? (
+
+              /* Deck complete */
+              <m.section
+                initial={{ opacity: 0, y: 30, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ type: "spring", stiffness: 160, damping: 20 }}
+                className="panel mt-8 px-5 py-10 text-center sm:px-10"
+              >
+                <h2 className="text-3xl font-extrabold sm:text-4xl">
+                  {marked.length === 0
+                    ? "You flicked through the whole deck"
+                    : gotItCount === marked.length
+                    ? "Flawless run!"
+                    : "Nice work, keep going"}
+                </h2>
+
+                <div className="relative mt-8 flex justify-center">
+                  <Confetti />
+                  <ScoreRing
+                    value={marked.length ? (gotItCount / marked.length) * 100 : null}
+                    size={190}
+                    label="Cards you got"
+                    sublabel="got it this session"
+                  />
+                </div>
+
+                <Figures
+                  className="mt-10 justify-center"
+                  items={[
+                    { label: "Got it", value: gotItCount, tone: TONE_TEXT.great },
+                    { label: "Still learning", value: learningCount, tone: TONE_TEXT.okay },
+                    { label: "Known in deck", value: `${knownCount}/${cards.length}` },
+                  ]}
                 />
-              </div>
 
-              <span className="mt-6 text-xs text-muted-foreground">
-                Click the card to {flipped ? "hide" : "reveal"} the answer
-              </span>
-            </button>
+                <p className="mt-8 text-foreground-soft">
+                  {dueCount > 0
+                    ? `${plural(dueCount, "card")} still due today.`
+                    : nextReview && `You're done for today. The next review is ${formatUpcoming(nextReview)}.`}
+                </p>
 
-            {/* Navigation */}
-            <div className="mt-5 flex items-center justify-between gap-3">
+                <div className="mt-6 flex flex-col justify-center gap-3 sm:flex-row sm:flex-wrap">
+                  {dueCount > 0 && (
+                    <TactileButton
+                      icon={CalendarClock}
+                      onClick={() => startSession(dueIndices(cards))}
+                    >
+                      Review {dueCount} due
+                    </TactileButton>
+                  )}
 
-              <button
-                type="button"
-                onClick={() => goTo(currentIndex - 1)}
-                disabled={currentIndex === 0}
-                className="rounded-lg border border-border px-4 py-2 text-sm text-foreground-soft transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                Previous
-              </button>
+                  {learningIndices.length > 0 && (
+                    <TactileButton
+                      variant="warning"
+                      icon={RefreshCcw}
+                      onClick={() => startSession(learningIndices)}
+                    >
+                      Review {learningIndices.length} still learning
+                    </TactileButton>
+                  )}
 
-              <div className="flex gap-2">
+                  <TactileButton
+                    icon={Shuffle}
+                    onClick={() => startSession(shuffled(inOrder(cards.length)))}
+                  >
+                    Shuffle & replay
+                  </TactileButton>
+
+                  <TactileButton
+                    variant="secondary"
+                    icon={RotateCcw}
+                    onClick={() => startSession(inOrder(cards.length))}
+                  >
+                    Replay in order
+                  </TactileButton>
+                </div>
 
                 <button
                   type="button"
-                  onClick={() => handleMark(false)}
-                  disabled={updating}
-                  className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm font-semibold text-amber-500 transition hover:bg-amber-500/20 disabled:opacity-50"
+                  onClick={() => navigate(`/subjects/${subjectId}`)}
+                  className="mt-7 font-semibold text-foreground-soft underline-offset-4 hover:text-foreground hover:underline"
                 >
-                  Still learning
+                  Back to subject
                 </button>
+              </m.section>
 
-                <button
-                  type="button"
-                  onClick={() => handleMark(true)}
-                  disabled={updating}
-                  className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-sm font-semibold text-emerald-500 transition hover:bg-emerald-500/20 disabled:opacity-50"
-                >
-                  Got it
-                </button>
+            ) : (
+              <>
 
-              </div>
+                {/* 3D card stage */}
+                <div className="relative mx-auto mt-9 h-[min(26rem,52dvh)] min-h-72 w-full max-w-2xl">
+                  {/* Remaining cards peeking out underneath */}
+                  {[2, 1].filter((layer) => layer <= remaining).map((layer) => (
+                    <div
+                      key={layer}
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-[1.75rem] border-2 border-border bg-surface"
+                      style={{ transform: `translateY(${layer * 14}px) scale(${1 - layer * 0.045})` }}
+                    />
+                  ))}
 
-              <button
-                type="button"
-                onClick={() => goTo(currentIndex + 1)}
-                disabled={currentIndex === cards.length - 1}
-                className="rounded-lg border border-border px-4 py-2 text-sm text-foreground-soft transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                Next
-              </button>
+                  <AnimatePresence custom={direction} initial={false}>
+                    <StudyCard
+                      key={`${currentCard.id}-${position}`}
+                      card={currentCard}
+                      flipped={flipped}
+                      direction={direction}
+                      onFlip={() => setFlipped((current) => !current)}
+                      onSwipe={handleMark}
+                    />
+                  </AnimatePresence>
+                </div>
 
-            </div>
+                {/* Controls */}
+                <div className="mx-auto mt-14 grid max-w-2xl grid-cols-2 gap-3 max-sm:[&_button]:px-3 max-sm:[&_button]:text-base">
+                  <TactileButton
+                    variant="warning"
+                    size="lg"
+                    icon={RefreshCcw}
+                    onClick={() => handleMark(false)}
+                    fullWidth
+                  >
+                    Still learning
+                  </TactileButton>
+
+                  <TactileButton
+                    variant="success"
+                    size="lg"
+                    icon={Check}
+                    onClick={() => handleMark(true)}
+                    fullWidth
+                  >
+                    Got it
+                  </TactileButton>
+                </div>
+
+                <div className="mx-auto mt-5 flex max-w-2xl items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={handleBack}
+                    disabled={position === 0}
+                    className="flex items-center gap-1 rounded-full px-3 py-1.5 font-medium text-foreground-soft transition hover:bg-hover hover:text-foreground disabled:opacity-40"
+                  >
+                    <ArrowLeft size={15} />
+                    Back
+                  </button>
+
+                  <div className="hidden items-center gap-3 text-xs text-muted-foreground sm:flex">
+                    <span className="flex items-center gap-1"><Kbd>Space</Kbd> flip</span>
+                    <span className="flex items-center gap-1"><Kbd>1</Kbd><Kbd>←</Kbd> learning</span>
+                    <span className="flex items-center gap-1"><Kbd>2</Kbd><Kbd>→</Kbd> got it</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => advance(0)}
+                    className="flex items-center gap-1 rounded-full px-3 py-1.5 font-medium text-foreground-soft transition hover:bg-hover hover:text-foreground"
+                  >
+                    Skip
+                    <SkipForward size={15} />
+                  </button>
+                </div>
+
+              </>
+            )}
 
           </>
         )}
 
-      </main>
+      </PageBody>
+
     </div>
   );
 }

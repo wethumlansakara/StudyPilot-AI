@@ -9,7 +9,8 @@
 ![Vite](https://img.shields.io/badge/Vite-646CFF?logo=vite&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?logo=tailwindcss&logoColor=white)
 ![OpenRouter](https://img.shields.io/badge/LLM-OpenRouter-6566F1)
-![Tests](https://img.shields.io/badge/tests-34_passing-brightgreen?logo=pytest&logoColor=white)
+[![CI](https://github.com/wethumlansakara/StudyPilot-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/wethumlansakara/StudyPilot-AI/actions/workflows/ci.yml)
+![Tests](https://img.shields.io/badge/tests-79_passing-brightgreen?logo=pytest&logoColor=white)
 
 ---
 
@@ -35,6 +36,7 @@
 - The original PDF is kept on disk under a path built from IDs, never from the uploaded filename. It is deleted along with its document, subject or account.
 
 **RAG Q&A chat with citations**
+- Answers stream in word by word, with the citations shown first. Follow-ups such as "explain that more simply" use the last few messages.
 - Ask questions about one document, one subject, or everything you've uploaded.
 - Answers come only from the retrieved passages of your own material.
 - Each answer shows clickable source badges (`Lecture_02.pdf · p. 8`). A badge opens a **side-by-side PDF viewer** at the cited page, with the cited passage shown alongside.
@@ -50,7 +52,12 @@
 - Multiple-choice answers are graded automatically. Written answers are shown next to a model answer and explanation.
 - **Exam mode** builds a 5–25 question exam across a whole subject, about 80% multiple choice. It adaptively includes more questions on topics where your accuracy is below 70%.
 
+**Timed exams**
+- Exams can have a time limit, kept by the server, so reloading or leaving the page doesn't stop the clock.
+- Questions can be flagged and revisited. At zero, the answers are handed in automatically.
+
 **Flashcards**
+- Spaced repetition (SM-2) schedules every card, and a "due today" queue shows what to review.
 - AI-generated question/answer decks with flip-to-reveal cards.
 - Mark cards *Got it* / *Still learning*; known-card progress is saved per deck.
 
@@ -61,12 +68,13 @@
 
 **Subjects, progress and the "Practice Topic" loop**
 - A subject library organises documents and everything generated from them.
+- A daily activity log keeps the study streak, even after older PDFs or quizzes are deleted.
 - The progress dashboard shows average score, attempt history, a per-subject breakdown and flashcard mastery.
 - **Weak areas** lists the topics with the lowest accuracy, each with its subject. **Practice Topic** creates a 5-question drill on that topic and opens it straight away, and the result feeds back into the same stats.
 
 **Admin dashboard and security**
 - A role-based admin panel shows platform-wide statistics (users, documents, chunks, quizzes, attempts, flashcards) and the user list, and lets admins delete accounts.
-- Admins are defined by an `ADMIN_EMAILS` allowlist. It is re-checked on every login, so removing an email takes effect at that person's next login.
+- Admins need two things: an entry in the `ADMIN_EMAILS` allowlist, and rights granted on the server with `python grant_admin.py <email>`. Signing up with a listed email never makes anyone an admin. Removing an email from the list takes effect at that person's next login.
 - JWT authentication (PyJWT, HS256) and Argon2 password hashing (`pwdlib`).
 - Every query is limited to the signed-in user's data.
 
@@ -120,7 +128,7 @@ flowchart LR
         Routes --> Store
     end
 
-    DB[("PostgreSQL + pgvector<br/>users · subjects · documents<br/>chunks (vector 384) · summaries<br/>quizzes · attempts · flashcards<br/>saved_questions")]
+    DB[("PostgreSQL + pgvector<br/>users · subjects · documents<br/>chunks (vector 384) · summaries<br/>quizzes · attempts · flashcards<br/>saved_questions · activity_log")]
     LLM["OpenRouter<br/>chat completions"]
 
     API -- "HTTPS / JSON" --> Routes
@@ -141,7 +149,7 @@ flowchart LR
 | **AI / RAG** | `all-MiniLM-L6-v2` via fastembed (ONNX Runtime, no PyTorch; local 384-dim embeddings), free OpenRouter models with automatic fallback on rate limits / outages |
 | **Database** | PostgreSQL with `pgvector` (cosine distance `<=>`), psycopg 3; tables, indexes and the extension are created automatically at startup |
 | **Security** | JWT bearer auth (PyJWT), Argon2 password hashing (pwdlib), per-user ownership checks on every resource, admin allowlist re-checked at login, secrets in an untracked `.env` |
-| **Testing** | pytest + FastAPI `TestClient` (34 tests) |
+| **Testing** | pytest + FastAPI `TestClient` (79 tests) |
 
 ---
 
@@ -152,6 +160,7 @@ StudyPilot-AI/
 ├── backend/
 │   ├── main.py              # FastAPI app: routes, RAG pipeline, LLM prompts
 │   ├── database.py          # Schema setup + all SQL / pgvector queries
+│   ├── study.py             # SM-2 scheduling and streak rules
 │   ├── auth.py              # JWT creation/verification, Argon2 hashing
 │   ├── storage.py           # On-disk PDF storage (uploads/<user>/<doc>.pdf)
 │   ├── requirements.txt
@@ -159,7 +168,8 @@ StudyPilot-AI/
 │   ├── .env.example         # Template for backend/.env
 │   └── tests/
 │       ├── conftest.py      # Fixtures: throwaway users, isolated upload dir
-│       └── test_api.py      # 34 tests
+│       ├── test_api.py      # Accounts, subjects, PDFs, limits, AI pipeline
+│       └── test_study.py    # Flashcards, streak, streaming, timed exams
 ├── frontend/
 │   ├── index.html
 │   ├── vite.config.js
@@ -176,6 +186,8 @@ StudyPilot-AI/
 │       └── pages/           # Dashboard, Subjects, SubjectWorkspace, Materials,
 │                            # AiAssistant, QuizAttempt, FlashcardStudy, Progress,
 │                            # SavedQuestions, Admin, Profile, Login, Register, ...
+├── docker-compose.yml       # Database + backend + frontend
+├── .github/workflows/ci.yml # Tests, lint and build on every push and PR
 ├── start.bat                # Start backend + frontend in two windows (Windows)
 ├── start-background.bat     # Start both hidden, logging to logs/
 └── stop.bat                 # Stop both servers
@@ -193,9 +205,9 @@ All endpoints except `/`, `/health`, `/auth/register` and `/auth/login` need an 
 | Subjects | `POST /subjects` · `GET /subjects` · `GET /subjects/{id}` · `DELETE /subjects/{id}` |
 | Documents | `POST /upload-pdf` · `GET /documents` · `DELETE /documents/{id}` · `DELETE /documents` |
 | Citation preview | `GET /documents/{id}/file` · `GET /documents/{id}/pages/{n}` |
-| RAG | `POST /ask` · `POST /search` |
+| RAG | `POST /ask` · `POST /ask/stream` (server-sent events) · `POST /search` |
 | Summaries | `POST /summarize` · `GET /summaries` · `GET /summaries/{id}` · `DELETE /summaries/{id}` |
-| Quizzes & exams | `POST /quizzes` · `GET /quizzes` · `GET /quizzes/{id}` · `DELETE /quizzes/{id}` · `POST /quizzes/{id}/attempts` · `GET /quizzes/{id}/attempts` · `POST /exam` |
+| Quizzes & exams | `POST /quizzes` · `GET /quizzes` · `GET /quizzes/{id}` · `DELETE /quizzes/{id}` · `POST /quizzes/{id}/start` (timed exams) · `POST /quizzes/{id}/attempts` · `GET /quizzes/{id}/attempts` · `POST /exam` |
 | Flashcards | `POST /flashcards` · `GET /flashcards` · `GET /flashcards/{id}` · `DELETE /flashcards/{id}` · `PATCH /flashcards/{id}/cards/{card_id}` |
 | Saved questions | `POST /saved-questions` · `GET /saved-questions` · `DELETE /saved-questions/{id}` |
 | Progress | `GET /progress` |
@@ -205,9 +217,26 @@ All endpoints except `/`, `/health`, `/auth/register` and `/auth/login` need an 
 
 ## Getting Started
 
+### With Docker
+
+You only need [Docker](https://docs.docker.com/get-docker/) with Compose 2.24 or newer:
+
+```bash
+docker compose up --build
+```
+
+Open `http://localhost:8080`. The first start takes a few minutes: it builds the images and downloads the embedding model (about 90 MB, once).
+
+- **AI features** need a key. Run `cp backend/.env.example backend/.env` and fill in `OPENROUTER_API_KEY` before starting. The `DB_*` values in that file are ignored, and an empty `JWT_SECRET_KEY` is replaced by a random one.
+- **Another port:** set `WEB_PORT`, for example `WEB_PORT=3000`.
+- **Admin rights:** `docker compose run --rm backend python grant_admin.py <email>`
+- **Stop:** `docker compose down` keeps your data. Adding `-v` deletes it.
+
+To run everything without Docker, follow the steps below.
+
 ### Prerequisites
 
-- **Python 3.11+**
+- **Python 3.12+**
 - **Node.js 20.19+ or 22.12+** (required by Vite 8)
 - **PostgreSQL** with the [`pgvector`](https://github.com/pgvector/pgvector) extension installed (StudyPilot runs `CREATE EXTENSION IF NOT EXISTS vector` itself)
 - An **[OpenRouter](https://openrouter.ai/) API key**
@@ -242,7 +271,10 @@ The API runs at `http://127.0.0.1:8000`. On first start it creates all tables an
 | `JWT_SECRET_KEY` | Long random string used to sign tokens (required) |
 | `JWT_ALGORITHM` | Defaults to `HS256` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Session length, default `60` |
-| `ADMIN_EMAILS` | Comma-separated emails granted admin access |
+| `ADMIN_EMAILS` | Comma-separated emails allowed to be admins. After registering the account, run `python grant_admin.py <email>` |
+| `ALLOWED_ORIGINS` | Optional. Comma-separated website origins allowed to call the API. Empty means the local Vite server, including from your Wi-Fi |
+| `MAX_UPLOAD_MB`, `MAX_PDF_PAGES`, `MAX_QUESTION_LENGTH` | Optional. Upload and question limits, defaults `20`, `200` and `2000` characters |
+| `DB_POOL_MIN_SIZE`, `DB_POOL_MAX_SIZE`, `DB_POOL_TIMEOUT_SECONDS` | Optional. Database connection pool, defaults `1`, `10` and `30` |
 
 ### 2. Frontend
 
@@ -252,7 +284,9 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. The frontend calls the backend on port 8000 of the same host that served the page, so it also works from a phone on your Wi-Fi at `http://<your-PC-IP>:5173`. For that, start the backend with `--host 0.0.0.0`.
+Open `http://localhost:5173`. By default the frontend calls the backend on port 8000 of the same host that served the page (`http://localhost:8000` on your PC), so it also works from a phone on your Wi-Fi at `http://<your-PC-IP>:5173`. For that, start the backend with `--host 0.0.0.0`.
+
+To use a backend somewhere else, copy `frontend/.env.example` to `frontend/.env` and set `VITE_API_URL`. If you change `MAX_UPLOAD_MB` on the backend, set `VITE_MAX_UPLOAD_MB` to match. Both are read when Vite starts or builds.
 
 **Windows shortcut:** from the repo root, `start.bat` launches both servers (or `start-background.bat` to run them hidden), and `stop.bat` stops them.
 
@@ -265,13 +299,16 @@ cd backend
 pytest
 ```
 
-The **34 tests** cover:
+The **79 tests** cover:
 
 - **Auth:** register, login, JWT contents, and rejection of invalid, expired and forged tokens.
 - **Subjects:** create, list, view, delete, and privacy between users.
 - **Saved questions:** create, duplicate update, subject filter, and delete ownership.
-- **Admin:** authorization (`403` for non-admins, `200` for admins) and admin rights being removed at login.
+- **Admin:** authorization (`403` for non-admins, `200` for admins), no admin rights from signing up with a listed email, `grant_admin.py`, and rights being removed at login.
+- **Limits and reliability:** upload and text limits, hidden internal errors, slow work staying off the event loop, and the connection pool.
 - **Weak topics:** the weak-topic → Practice Topic loop.
+- **Timed exams:** the server's clock, one hand-in per start, late answers, and hidden questions before the start.
+- **Study features:** SM-2 scheduling, due cards, the activity log and streak, answer streaming with its fallbacks, and conversation history.
 - **PDF citations:** file serving and ownership, page-text rebuilding, the fallback for older uploads, and file cleanup when a document, subject or account is deleted.
 - **AI pipeline:** fallback to the backup model on `404`/`429`/`502`/`503` and timeouts, no fallback on other errors, tolerant quiz-JSON parsing, and the shape and normalisation of embeddings.
 

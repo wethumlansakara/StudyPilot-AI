@@ -1,0 +1,16 @@
+# Secrets come in as environment variables, never inside the image
+.env
+.env.*
+.secrets/
+
+uploads/
+.fastembed_cache/
+venv/
+.venv/
+__pycache__/
+.pytest_cache/
+tests/
+pytest.ini
+Dockerfile
+.dockerignore
+README.md

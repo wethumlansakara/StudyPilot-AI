@@ -1,49 +1,39 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { BookOpen, Search } from "lucide-react";
+import { Link, useOutletContext, useSearchParams } from "react-router-dom";
+import { AnimatePresence, m } from "framer-motion";
+import { BookOpen, FileText, Layers, Pencil, Plus, Tag, Target, Trash2, X } from "lucide-react";
 
 import {
   createSubject,
   deleteSubject,
-  getSubjects,
+  updateSubject,
 } from "../api/api";
-import Navbar from "../components/Navbar";
+import { refreshStudyData } from "../api/queries";
 import EmptyState from "../components/EmptyState";
+import PageBody from "../components/PageBody";
+import PageHeader from "../components/PageHeader";
+import Alert from "../components/ui/Alert";
+import Dialog from "../components/ui/Dialog";
+import IconButton from "../components/ui/IconButton";
+import Kbd from "../components/ui/Kbd";
+import PathBar from "../components/ui/PathBar";
+import SearchField from "../components/ui/SearchField";
+import SubjectBadge from "../components/ui/SubjectBadge";
+import TactileButton from "../components/ui/TactileButton";
+import TextField from "../components/ui/TextField";
+import { isTypingTarget, plural, scoreTone, subjectAccent, TONE_TEXT } from "../components/ui/helpers";
+import { confirmAction } from "../lib/confirm";
 
-function Subjects() {
-  const navigate = useNavigate();
+// Create / edit dialog. `subject` is null when creating.
+function SubjectModal({ subject, onClose, onSaved }) {
+  const editing = Boolean(subject);
 
-  const [subjects, setSubjects] = useState([]);
-  const [name, setName] = useState("");
-  const [search, setSearch] = useState("");
-
-  const [loading, setLoading] = useState(true);
-  const [creating, setCreating] = useState(false);
-  const [deletingId, setDeletingId] = useState(null);
-
+  const [name, setName] = useState(subject?.name || "");
+  const [description, setDescription] = useState(subject?.description || "");
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  async function loadSubjects() {
-    try {
-      setError("");
-
-      const data = await getSubjects();
-
-      setSubjects(data.subjects || []);
-    } catch (err) {
-      setError(
-        err.message || "Could not load subjects."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    loadSubjects();
-  }, []);
-
-  async function handleCreateSubject(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
 
     const trimmedName = name.trim();
@@ -54,50 +44,234 @@ function Subjects() {
     }
 
     try {
-      setCreating(true);
+      setSaving(true);
       setError("");
 
-      await createSubject(trimmedName);
+      const trimmedDescription = description.trim() || null;
 
-      setName("");
+      const result = editing
+        ? await updateSubject(subject.id, trimmedName, trimmedDescription)
+        : await createSubject(trimmedName, trimmedDescription);
 
-      await loadSubjects();
+      onSaved(result.subject, editing);
     } catch (err) {
       setError(
-        err.message || "Could not create subject."
+        err.message ||
+          (editing ? "Could not update subject." : "Could not create subject.")
       );
-    } finally {
-      setCreating(false);
+      setSaving(false);
     }
   }
 
-  async function handleDeleteSubject(subjectId) {
-    const confirmed = window.confirm(
-      "Delete this subject? Its related study materials may also be removed."
-    );
+  return (
+    <Dialog labelledBy="subject-modal-title" onClose={onClose} busy={saving}>
+      <form onSubmit={handleSubmit} className="overflow-y-auto p-6 sm:p-8">
+        <IconButton icon={X} label="Close" onClick={onClose} disabled={saving} className="absolute right-4 top-4" />
+
+        <h2 id="subject-modal-title" className="pr-10 text-3xl font-bold">
+          {editing ? "Edit subject" : "New subject"}
+        </h2>
+
+        <p className="mt-1.5 text-foreground-soft">
+          {editing
+            ? "Rename this module or update its description."
+            : "A subject groups your lecture PDFs, summaries, quizzes and flashcards."}
+        </p>
+
+        <div className="mt-6 space-y-4">
+          <TextField
+            id="subject-name"
+            label="Name"
+            icon={Tag}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Example: Artificial Intelligence"
+            maxLength={120}
+            disabled={saving}
+            data-autofocus
+          />
+
+          <div>
+            <label htmlFor="subject-description" className="mb-1.5 block text-sm font-medium text-foreground-soft">
+              Description <span className="font-normal text-muted-foreground">(optional)</span>
+            </label>
+
+            <textarea
+              id="subject-description"
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              placeholder="Module code, lecturer, exam date..."
+              rows={3}
+              maxLength={500}
+              disabled={saving}
+              className="w-full resize-none rounded-xl border border-border bg-surface px-4 py-3 text-foreground outline-none transition placeholder:text-muted-foreground focus:border-brand-400 focus:ring-4 focus:ring-brand-400/25 disabled:opacity-60"
+            />
+          </div>
+        </div>
+
+        {error && <Alert className="mt-4">{error}</Alert>}
+
+        <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <TactileButton variant="secondary" onClick={onClose} disabled={saving}>
+            Cancel
+          </TactileButton>
+
+          <TactileButton type="submit" icon={editing ? Pencil : Plus} loading={saving}>
+            {editing ? "Save changes" : "Create subject"}
+          </TactileButton>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function SubjectCard({ subject, path, score, counts, deleting, onEdit, onDelete }) {
+  return (
+    <article
+      className={`panel panel-link relative flex h-full flex-col p-5 sm:p-6 ${deleting ? "opacity-50" : ""}`}
+      style={{ "--accent": subjectAccent(subject.id).hex }}
+    >
+      <div className="flex items-start justify-between">
+        <SubjectBadge subject={subject} />
+
+        <div className="relative z-10 -mr-2 -mt-1 flex">
+          <IconButton icon={Pencil} size={17} label={`Edit ${subject.name}`} onClick={onEdit} />
+          <IconButton icon={Trash2} size={17} tone="danger" label={`Delete ${subject.name}`} onClick={onDelete} disabled={deleting} />
+        </div>
+      </div>
+
+      <h2 className="mt-5 text-xl font-bold leading-snug">
+        {/* Stretched link: the whole card opens the subject */}
+        <Link
+          to={`/subjects/${subject.id}`}
+          viewTransition
+          className="line-clamp-2 break-words after:absolute after:inset-0 after:rounded-[1.25rem]"
+        >
+          {subject.name}
+        </Link>
+      </h2>
+      {subject.description && <p className="mt-1 line-clamp-2 text-foreground-soft">{subject.description}</p>}
+
+      <ul className="mb-6 mt-4 flex flex-wrap gap-x-4 gap-y-1 text-[15px] text-foreground-soft">
+        {counts.map(({ icon: Icon, text }) => (
+          <li key={text} className="flex items-center gap-1.5">
+            <Icon size={16} className="text-muted-foreground" />
+            {text}
+          </li>
+        ))}
+      </ul>
+
+      {path && (
+        <div className="mt-auto">
+          <p className="mb-2.5 flex items-baseline justify-between gap-3 text-[15px]">
+            <span className="truncate font-semibold">{path.next ? path.next.nextTitle : "Path complete"}</span>
+            {score !== null && (
+              <span className={`shrink-0 font-bold tabular-nums ${TONE_TEXT[scoreTone(score)]}`}>{Math.round(score)}% average</span>
+            )}
+          </p>
+          <PathBar path={path} />
+        </div>
+      )}
+    </article>
+  );
+}
+
+const GRID = "grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-2 xl:grid-cols-3";
+
+function Subjects() {
+  const study = useOutletContext();
+  const { subjects, documents, quizzes, decks, pathBySubject, progress, loading } = study;
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [search, setSearch] = useState("");
+  const [deletingId, setDeletingId] = useState(null);
+  const [actionError, setActionError] = useState("");
+
+  // The subject being edited. Creating lives in the URL (?new=1) so
+  // any page can open it.
+  const [editing, setEditing] = useState(null);
+  const modal = editing || (searchParams.has("new") ? "new" : null);
+  const error = actionError || study.error?.message;
+
+  const scoreBySubject = useMemo(
+    () =>
+      Object.fromEntries(
+        (progress?.subject_breakdown || [])
+          .filter((row) => row.average_score_percent !== null)
+          .map((row) => [row.subject_id, Number(row.average_score_percent)])
+      ),
+    [progress]
+  );
+
+  const openNew = () => setSearchParams({ new: "1" }, { replace: true });
+
+  // N starts a new subject
+  useEffect(() => {
+    function handleKeyDown(event) {
+      if (
+        event.key.toLowerCase() === "n" &&
+        !isTypingTarget(event.target) &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !document.querySelector('[aria-modal="true"]')
+      ) {
+        event.preventDefault();
+        setSearchParams({ new: "1" }, { replace: true });
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [setSearchParams]);
+
+  function closeModal() {
+    setEditing(null);
+    setSearchParams({}, { replace: true });
+  }
+
+  function handleSaved() {
+    closeModal();
+    refreshStudyData();
+  }
+
+  async function handleDeleteSubject(subject) {
+    const confirmed = await confirmAction({
+      title: `Delete "${subject.name}"?`,
+      text: "Its PDFs, summaries, quizzes and flashcards will also be removed.",
+      action: "Delete subject",
+    });
 
     if (!confirmed) {
       return;
     }
 
     try {
-      setDeletingId(subjectId);
-      setError("");
+      setDeletingId(subject.id);
+      setActionError("");
 
-      await deleteSubject(subjectId);
+      await deleteSubject(subject.id);
 
-      setSubjects((currentSubjects) =>
-        currentSubjects.filter(
-          (subject) => subject.id !== subjectId
-        )
-      );
+      await refreshStudyData();
     } catch (err) {
-      setError(
+      setActionError(
         err.message || "Could not delete subject."
       );
     } finally {
       setDeletingId(null);
     }
+  }
+
+  function countsFor(subject) {
+    const count = (items) => items.filter((item) => Number(item.subject_id) === Number(subject.id)).length;
+    const quizCount = count(quizzes);
+
+    return [
+      { icon: FileText, text: plural(count(documents), "PDF") },
+      { icon: Target, text: `${quizCount} ${quizCount === 1 ? "quiz" : "quizzes"}` },
+      { icon: Layers, text: plural(count(decks), "deck") },
+    ];
   }
 
   const visibleSubjects = useMemo(() => {
@@ -108,170 +282,117 @@ function Subjects() {
     const query = search.trim().toLowerCase();
 
     return subjects.filter((subject) =>
-      subject.name.toLowerCase().includes(query)
+      [subject.name, subject.description]
+        .filter(Boolean)
+        .some((text) => text.toLowerCase().includes(query))
     );
   }, [subjects, search]);
 
   return (
-    <div className="min-h-screen bg-page text-foreground">
-      <Navbar />
+    <div>
+      <PageHeader
+        title="Subjects"
+        description="One for each module you're taking."
+        actions={
+          <TactileButton icon={Plus} onClick={openNew}>
+            New subject
+          </TactileButton>
+        }
+      />
 
-      {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
+      <PageBody>
+        {error && <Alert className="mb-6">{error}</Alert>}
 
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
-
-          <div>
-            <p className="text-sm font-semibold uppercase tracking-widest text-indigo-500">
-              Subjects
-            </p>
-
-            <h2 className="mt-2 text-3xl font-bold">
-              Your study subjects
-            </h2>
-
-            <p className="mt-2 text-foreground-soft">
-              Organize your PDFs and AI study sessions by subject.
-            </p>
-          </div>
-
-          {/* Add Subject Form */}
-          <form
-            onSubmit={handleCreateSubject}
-            className="flex w-full max-w-lg flex-col gap-3 sm:flex-row"
-          >
-
-            <input
-              type="text"
-              value={name}
-              onChange={(e) =>
-                setName(e.target.value)
-              }
-              placeholder="Example: Artificial Intelligence"
-              disabled={creating}
-              className="min-w-0 flex-1 rounded-xl border border-border bg-surface px-4 py-3 text-foreground outline-none transition placeholder:text-muted-foreground focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60"
-            />
-
-            <button
-              type="submit"
-              disabled={creating}
-              className="rounded-xl bg-indigo-600 px-5 py-3 font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {creating
-                ? "Adding..."
-                : "+ Add Subject"}
-            </button>
-
-          </form>
-        </div>
-
-        {/* Error */}
-        {error && (
-          <div className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-            {error}
-          </div>
-        )}
-
-        {/* Search */}
         {subjects.length > 0 && (
-          <div className="relative mt-8 max-w-sm">
-            <Search
-              size={16}
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-            />
-            <input
-              type="text"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search subjects..."
-              className="w-full rounded-xl border border-border bg-surface py-2.5 pl-9 pr-4 text-sm text-foreground outline-none placeholder:text-muted-foreground"
-            />
+          <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <SearchField value={search} onChange={setSearch} label="Search subjects" className="sm:w-96" />
+
+            <p className="text-foreground-soft" aria-live="polite">
+              {search.trim()
+                ? `${visibleSubjects.length} of ${plural(subjects.length, "subject")}`
+                : plural(subjects.length, "subject")}
+            </p>
           </div>
         )}
 
-        {/* Subjects */}
-        <div className="mt-8">
-
-          {loading ? (
-            <p className="text-foreground-soft">
-              Loading subjects...
-            </p>
-          ) : subjects.length === 0 ? (
-            <EmptyState
-              icon={BookOpen}
-              title="No subjects yet"
-              description="Create your first subject, then you can upload lecture PDFs and start asking StudyPilot AI questions."
-            />
-          ) : visibleSubjects.length === 0 ? (
-            <div className="rounded-2xl border border-border bg-surface px-6 py-12 text-center text-foreground-soft">
-              No subjects match your search.
-            </div>
-          ) : (
-            <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
-
+        {loading ? (
+          <div className={GRID} aria-busy="true">
+            {[0, 1, 2].map((index) => (
+              <div key={index} className="skeleton h-64 rounded-3xl" />
+            ))}
+          </div>
+        ) : subjects.length === 0 ? (
+          <EmptyState
+            icon={BookOpen}
+            title="No subjects yet"
+            description="Create one for each module, then add its lecture PDFs."
+            actionLabel="Create a subject"
+            onAction={openNew}
+          />
+        ) : visibleSubjects.length === 0 ? (
+          <div className="py-12 text-center text-lg text-foreground-soft">
+            No subjects match "{search.trim()}".
+            <button type="button" onClick={() => setSearch("")} className="ml-3 font-semibold text-brand-500 underline underline-offset-4">
+              Clear search
+            </button>
+          </div>
+        ) : (
+          <ul className={GRID}>
+            <AnimatePresence initial={false} mode="popLayout">
               {visibleSubjects.map((subject) => (
-                <div
+                <m.li
                   key={subject.id}
-                  className="group rounded-2xl border border-border bg-surface p-6 transition hover:border-indigo-500/50"
+                  layout="position"
+                  initial={{ opacity: 0, scale: 0.94 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.18 } }}
+                  transition={{ type: "spring", stiffness: 320, damping: 30 }}
                 >
-
-                  <div className="flex items-start justify-between gap-4">
-
-                    <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-600/15 font-bold text-indigo-500">
-                      {subject.name
-                        ?.charAt(0)
-                        .toUpperCase()}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleDeleteSubject(subject.id)
-                      }
-                      disabled={deletingId === subject.id}
-                      className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400 disabled:opacity-50"
-                    >
-                      {deletingId === subject.id
-                        ? "Deleting..."
-                        : "Delete"}
-                    </button>
-
-                  </div>
-
-                  <h3 className="mt-5 text-xl font-semibold">
-                    {subject.name}
-                  </h3>
-
-                  <p className="mt-2 min-h-12 text-sm leading-6 text-foreground-soft">
-                    {subject.description ||
-                      "Upload your lecture materials and study with AI."}
-                  </p>
-
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {subject.total_documents} materials · {subject.total_chunks} chunks
-                  </p>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      navigate(
-                        `/subjects/${subject.id}`
-                      )
-                    }
-                    className="mt-6 w-full rounded-xl border border-border px-4 py-3 text-sm font-semibold text-foreground-soft transition group-hover:border-indigo-500/40 hover:bg-indigo-600 hover:text-white"
-                  >
-                    Open Subject
-                  </button>
-
-                </div>
+                  <SubjectCard
+                    subject={subject}
+                    path={pathBySubject[subject.id]}
+                    score={scoreBySubject[subject.id] ?? null}
+                    counts={countsFor(subject)}
+                    deleting={deletingId === subject.id}
+                    onEdit={() => setEditing(subject)}
+                    onDelete={() => handleDeleteSubject(subject)}
+                  />
+                </m.li>
               ))}
+            </AnimatePresence>
 
-            </div>
-          )}
+            {!search.trim() && (
+              <li>
+                <button
+                  type="button"
+                  onClick={openNew}
+                  aria-keyshortcuts="n"
+                  className="group flex h-full min-h-40 w-full flex-col items-center justify-center gap-3 rounded-[1.25rem] border-2 border-dashed border-border text-lg font-semibold text-foreground-soft transition-colors hover:border-brand-400 hover:bg-surface hover:text-foreground"
+                >
+                  <span className="flex h-12 w-12 items-center justify-center rounded-full bg-foreground/7 transition-colors group-hover:bg-primary group-hover:text-white">
+                    <Plus size={22} />
+                  </span>
+                  <span className="flex items-center gap-2.5">
+                    New subject
+                    <Kbd className="hidden lg:inline-flex">N</Kbd>
+                  </span>
+                </button>
+              </li>
+            )}
+          </ul>
+        )}
+      </PageBody>
 
-        </div>
-
-      </main>
+      <AnimatePresence>
+        {modal && (
+          <SubjectModal
+            key={modal === "new" ? "new" : modal.id}
+            subject={modal === "new" ? null : modal}
+            onClose={closeModal}
+            onSaved={handleSaved}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }

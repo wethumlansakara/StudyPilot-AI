@@ -1,29 +1,70 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Bot, FileText, Upload } from "lucide-react";
+import { AnimatePresence, m } from "framer-motion";
+import { Bot, FileText, Layers, Search, Upload, X } from "lucide-react";
 
 import { getDocuments, getSubjects, uploadPdf } from "../api/api";
-import Navbar from "../components/Navbar";
 import EmptyState from "../components/EmptyState";
+import PageBody from "../components/PageBody";
+import PageHeader from "../components/PageHeader";
 import AiChatPanel from "../components/AiChatPanel";
+import Alert from "../components/ui/Alert";
+import Dialog from "../components/ui/Dialog";
+import IconButton from "../components/ui/IconButton";
+import PdfDropzone from "../components/ui/PdfDropzone";
+import Select from "../components/ui/Select";
+import { plural } from "../components/ui/helpers";
+
+const EVERYTHING = { type: "all", id: null, label: "All Materials" };
+
+const documentScope = (doc) => ({ type: "document", id: doc.id, label: doc.filename });
+
+// One selectable row in the scope list, with a gliding highlight
+function ScopeOption({ active, onClick, icon: Icon, label, detail }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      title={label}
+      className={`relative flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+        active ? "text-white" : "text-foreground-soft hover:bg-foreground/5 hover:text-foreground"
+      }`}
+    >
+      {active && (
+        <m.span
+          layoutId="ai-scope-highlight"
+          className="absolute inset-0 rounded-xl bg-primary"
+          transition={{ type: "spring", stiffness: 420, damping: 36 }}
+        />
+      )}
+
+      <Icon size={18} className={`relative shrink-0 ${active ? "" : "text-muted-foreground"}`} />
+
+      <span className="relative min-w-0 flex-1">
+        <span className="block truncate text-[15px] font-semibold leading-tight">{label}</span>
+        {detail && <span className={`block truncate text-sm ${active ? "text-white" : "text-muted-foreground"}`}>{detail}</span>}
+      </span>
+    </button>
+  );
+}
 
 function AiAssistant() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const fileInputRef = useRef(null);
 
   const [documents, setDocuments] = useState([]);
   const [subjects, setSubjects] = useState([]);
 
-  const [scope, setScope] = useState(null);
-  // scope shape: { type: "document" | "subject" | "all", id, label }
+  // What the tutor may read: { type: "document" | "all", id, label }
+  const [scope, setScope] = useState(EVERYTHING);
 
   const [uploadSubjectId, setUploadSubjectId] = useState("");
-  const [selectedFile, setSelectedFile] = useState(null);
   const [showUpload, setShowUpload] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [filter, setFilter] = useState("");
 
   const [loading, setLoading] = useState(true);
-  const [uploading, setUploading] = useState(false);
 
   const [error, setError] = useState("");
   const [readyMessage, setReadyMessage] = useState("");
@@ -55,11 +96,7 @@ function AiAssistant() {
           );
 
           if (match) {
-            setScope({
-              type: "document",
-              id: match.id,
-              label: match.filename,
-            });
+            setScope(documentScope(match));
           }
         }
       } catch (err) {
@@ -78,51 +115,32 @@ function AiAssistant() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const subjectNameById = useMemo(() => {
-    const map = {};
+  const subjectNameById = useMemo(
+    () => Object.fromEntries(subjects.map((subject) => [subject.id, subject.name])),
+    [subjects]
+  );
 
-    for (const subject of subjects) {
-      map[subject.id] = subject.name;
-    }
-
-    return map;
-  }, [subjects]);
-
-  const groupedDocuments = useMemo(() => {
-    const groups = {};
+  // [subject name, its PDFs], for the list and the phone picker
+  const groups = useMemo(() => {
+    const bySubject = new Map();
 
     for (const doc of documents) {
-      const key = doc.subject_id
-        ? subjectNameById[doc.subject_id] || "Other"
-        : "Uncategorized";
+      const key = doc.subject_id ? subjectNameById[doc.subject_id] || "Other" : "No subject";
 
-      if (!groups[key]) {
-        groups[key] = [];
-      }
-
-      groups[key].push(doc);
+      bySubject.set(key, [...(bySubject.get(key) || []), doc]);
     }
 
-    return groups;
+    return [...bySubject];
   }, [documents, subjectNameById]);
 
-  function handleScopeChange(event) {
-    const value = event.target.value;
+  const term = filter.trim().toLowerCase();
+  const visibleGroups = groups
+    .map(([name, docs]) => [name, docs.filter((doc) => doc.filename.toLowerCase().includes(term))])
+    .filter(([, docs]) => docs.length > 0);
 
+  function chooseScope(nextScope) {
     setReadyMessage("");
-
-    if (value === "all") {
-      setScope({ type: "all", id: null, label: "All Materials" });
-      return;
-    }
-
-    const doc = documents.find((item) => String(item.id) === value);
-
-    if (doc) {
-      setScope({ type: "document", id: doc.id, label: doc.filename });
-    } else {
-      setScope(null);
-    }
+    setScope(nextScope);
 
     // Clear the ?document= param once the user has taken over
     // scope selection manually.
@@ -131,27 +149,17 @@ function AiAssistant() {
     }
   }
 
-  async function handleUpload() {
-    if (!selectedFile) {
-      setError("Please choose a PDF first.");
-      return;
-    }
-
+  // Called by the dropzone; resolves true when the upload worked
+  async function handleUpload(file) {
     try {
       setUploading(true);
       setError("");
       setReadyMessage("");
 
       const result = await uploadPdf(
-        selectedFile,
+        file,
         uploadSubjectId || null
       );
-
-      setSelectedFile(null);
-
-      if (fileInputRef.current) {
-        fileInputRef.current.value = "";
-      }
 
       await loadData();
 
@@ -166,10 +174,14 @@ function AiAssistant() {
       );
 
       setShowUpload(false);
+
+      return true;
     } catch (err) {
       setError(
         err.message || "We couldn't process this PDF."
       );
+
+      return false;
     } finally {
       setUploading(false);
     }
@@ -180,233 +192,181 @@ function AiAssistant() {
   // Bookmarks from a single-document chat are filed under that
   // document's subject; "All Materials" chats have no subject.
   const scopeSubjectId =
-    scope?.type === "document"
+    scope.type === "document"
       ? documents.find((doc) => doc.id === scope.id)?.subject_id ?? null
       : null;
 
+  const dropzone = (
+    <PdfDropzone onUpload={handleUpload}>
+      <Select
+        aria-label="Subject for this upload"
+        value={uploadSubjectId}
+        onChange={(event) => setUploadSubjectId(event.target.value)}
+        disabled={uploading}
+        className="sm:w-64"
+      >
+        <option value="">No subject yet</option>
+        {subjects.map((subject) => (
+          <option key={subject.id} value={subject.id}>
+            Add to {subject.name}
+          </option>
+        ))}
+      </Select>
+    </PdfDropzone>
+  );
+
   return (
-    <div className="min-h-screen bg-page text-foreground">
-      <Navbar />
+    <div>
+      <PageHeader
+        title="AI tutor"
+        width="max-w-7xl"
+        description={
+          <span className="max-lg:hidden">Answers come only from your own material, with the page they're on.</span>
+        }
+      />
 
-      <main className="mx-auto max-w-4xl px-4 py-10 sm:px-6">
-
-        <p className="text-sm font-semibold uppercase tracking-widest text-indigo-500">
-          AI Assistant
-        </p>
-
-        <h2 className="mt-2 text-3xl font-bold">
-          Ask StudyPilot AI
-        </h2>
-
-        <p className="mt-2 text-foreground-soft">
-          Ask questions grounded in your own uploaded materials.
-        </p>
-
-        {error && (
-          <div className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-            {error}
-          </div>
-        )}
+      <PageBody width="max-w-7xl">
+        {error && !showUpload && <Alert className="mb-5">{error}</Alert>}
 
         {loading ? (
-          <p className="mt-8 text-foreground-soft">
-            Loading your study materials...
-          </p>
+          <div className="ai-tutor-grid grid grid-cols-1 gap-5 lg:grid-cols-[18rem_minmax(0,1fr)]" aria-busy="true">
+            <div className="ai-tutor-sidebar skeleton h-96 max-lg:hidden" />
+            <div className="skeleton h-[32rem]" />
+          </div>
         ) : !hasDocuments ? (
-
-          <div className="mt-8 space-y-6">
-
+          <div className="mx-auto max-w-3xl space-y-6">
             <EmptyState
               icon={Bot}
-              title="Your AI Study Assistant"
-              description="Upload a PDF to start asking questions about your study material."
+              title="Meet your AI tutor"
+              description="Upload a lecture PDF and ask anything about it. Every answer cites the exact pages it came from."
+              actionLabel="Go to my subjects"
+              onAction={() => navigate("/subjects")}
             />
 
-            <UploadWidget
-              subjects={subjects}
-              uploadSubjectId={uploadSubjectId}
-              setUploadSubjectId={setUploadSubjectId}
-              selectedFile={selectedFile}
-              setSelectedFile={setSelectedFile}
-              uploading={uploading}
-              onUpload={handleUpload}
-              fileInputRef={fileInputRef}
-            />
-
-            <button
-              type="button"
-              onClick={() => navigate("/subjects")}
-              className="w-full rounded-xl border border-border px-5 py-3 text-sm font-semibold text-foreground-soft transition hover:bg-hover hover:text-foreground"
-            >
-              Choose Existing Material
-            </button>
-
+            {dropzone}
           </div>
-
         ) : (
+          <div className="ai-tutor-grid grid grid-cols-1 items-start gap-3 lg:grid-cols-[18rem_minmax(0,1fr)] lg:gap-5">
+            {/* Phones pick what to ask about from a menu */}
+            <div className="flex gap-2 lg:hidden">
+              <Select
+                aria-label="Ask about"
+                value={scope.id ?? "all"}
+                onChange={(event) => {
+                  const doc = documents.find((item) => String(item.id) === event.target.value);
 
-          <div className="mt-8 space-y-4">
+                  chooseScope(doc ? documentScope(doc) : EVERYTHING);
+                }}
+                className="flex-1"
+              >
+                <option value="all">All materials</option>
+                {groups.map(([name, docs]) => (
+                  <optgroup key={name} label={name}>
+                    {docs.map((doc) => (
+                      <option key={doc.id} value={doc.id}>{doc.filename}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </Select>
+              <IconButton
+                icon={Upload}
+                size={19}
+                label="Upload a PDF"
+                onClick={() => setShowUpload(true)}
+                className="h-12! w-12! rounded-xl! border border-border bg-surface"
+              />
+            </div>
 
-            {/* Scope selector */}
-            <div className="rounded-2xl border border-border bg-surface p-5">
-
-              <label className="mb-2 block text-sm font-medium text-foreground-soft">
-                Ask about:
-              </label>
-
-              <div className="flex flex-col gap-3 sm:flex-row">
-
-                <select
-                  value={
-                    scope?.type === "all"
-                      ? "all"
-                      : scope?.type === "document"
-                      ? String(scope.id)
-                      : ""
-                  }
-                  onChange={handleScopeChange}
-                  className="flex-1 rounded-xl border border-border bg-page px-4 py-3 text-sm text-foreground outline-none"
-                >
-                  <option value="" disabled>
-                    Choose a document...
-                  </option>
-
-                  <option value="all">
-                    All Materials
-                  </option>
-
-                  {Object.entries(groupedDocuments).map(
-                    ([groupLabel, docs]) => (
-                      <optgroup key={groupLabel} label={groupLabel}>
-                        {docs.map((doc) => (
-                          <option key={doc.id} value={doc.id}>
-                            {doc.filename}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )
-                  )}
-                </select>
-
-                <button
-                  type="button"
-                  onClick={() => setShowUpload((current) => !current)}
-                  className="flex items-center justify-center gap-2 rounded-xl border border-border px-4 py-3 text-sm font-semibold text-foreground-soft transition hover:bg-hover hover:text-foreground"
-                >
-                  <Upload size={16} />
-                  Upload PDF
-                </button>
-
+            <aside className="ai-tutor-sidebar panel flex flex-col p-3 max-lg:hidden lg:sticky lg:top-6 lg:h-[max(30rem,calc(100dvh-11rem))]">
+              <div className="flex items-center justify-between pb-2 pl-3">
+                <h2 className="text-lg font-bold">Ask about</h2>
+                <IconButton icon={Upload} label="Upload a PDF" onClick={() => setShowUpload(true)} />
               </div>
 
-              {showUpload && (
-                <div className="mt-4">
-                  <UploadWidget
-                    subjects={subjects}
-                    uploadSubjectId={uploadSubjectId}
-                    setUploadSubjectId={setUploadSubjectId}
-                    selectedFile={selectedFile}
-                    setSelectedFile={setSelectedFile}
-                    uploading={uploading}
-                    onUpload={handleUpload}
-                    fileInputRef={fileInputRef}
+              <ScopeOption
+                active={scope.type === "all"}
+                onClick={() => chooseScope(EVERYTHING)}
+                icon={Layers}
+                label="All materials"
+                detail={plural(documents.length, "PDF")}
+              />
+
+              {documents.length > 5 && (
+                <div className="relative mt-3">
+                  <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+                  <input
+                    type="search"
+                    value={filter}
+                    onChange={(event) => setFilter(event.target.value)}
+                    placeholder="Find a PDF"
+                    aria-label="Find a PDF"
+                    className="h-10 w-full rounded-xl border border-border bg-surface pl-9 pr-3 text-[15px] text-foreground outline-none placeholder:text-muted-foreground focus:border-brand-400 focus:ring-4 focus:ring-brand-400/25"
                   />
                 </div>
               )}
 
-            </div>
+              <div className="mt-2 min-h-0 flex-1 space-y-3 overflow-y-auto">
+                {visibleGroups.map(([name, docs]) => (
+                  <section key={name}>
+                    <h3 className="truncate px-3 pb-1 pt-2 font-sans text-sm font-semibold tracking-normal text-muted-foreground">
+                      {name}
+                    </h3>
 
-            {readyMessage && (
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-500">
-                {readyMessage}
+                    {docs.map((doc) => (
+                      <ScopeOption
+                        key={doc.id}
+                        active={scope.type === "document" && scope.id === doc.id}
+                        onClick={() => chooseScope(documentScope(doc))}
+                        icon={FileText}
+                        label={doc.filename}
+                        detail={doc.total_pages !== undefined ? plural(doc.total_pages, "page") : null}
+                      />
+                    ))}
+                  </section>
+                ))}
+
+                {visibleGroups.length === 0 && (
+                  <p className="px-3 py-4 text-foreground-soft">No PDFs match "{filter.trim()}".</p>
+                )}
               </div>
-            )}
+            </aside>
 
-            {/* Chat */}
-            {scope ? (
+            <div className="min-w-0">
+              {readyMessage && (
+                <Alert tone="success" onDismiss={() => setReadyMessage("")} className="mb-4">
+                  {readyMessage}
+                </Alert>
+              )}
+
               <AiChatPanel
+                // A new scope starts a fresh conversation
+                key={`${scope.type}-${scope.id}`}
                 scopeType={scope.type}
                 scopeId={scope.id}
                 contextLabel={scope.label}
                 hasMaterial={true}
                 subjectId={scopeSubjectId}
+                className="h-[max(26rem,calc(100dvh-18.5rem))] lg:h-[max(30rem,calc(100dvh-11rem))]"
               />
-            ) : (
-              <div className="rounded-2xl border border-dashed border-border bg-surface/50 px-6 py-14 text-center text-foreground-soft">
-                Choose a document or "All Materials" above to start chatting.
-              </div>
-            )}
-
+            </div>
           </div>
         )}
+      </PageBody>
 
-      </main>
-    </div>
-  );
-}
-
-function UploadWidget({
-  subjects,
-  uploadSubjectId,
-  setUploadSubjectId,
-  selectedFile,
-  setSelectedFile,
-  uploading,
-  onUpload,
-  fileInputRef,
-}) {
-  return (
-    <div className="rounded-2xl border border-border bg-surface p-5">
-
-      <p className="text-sm font-medium text-foreground-soft">
-        Upload a study material to ask questions about it.
-      </p>
-
-      <div className="mt-3 flex flex-col gap-3 sm:flex-row">
-
-        <select
-          value={uploadSubjectId}
-          onChange={(event) => setUploadSubjectId(event.target.value)}
-          disabled={uploading}
-          className="rounded-xl border border-border bg-page px-4 py-3 text-sm text-foreground outline-none disabled:opacity-50 sm:w-56"
-        >
-          <option value="">No subject (uncategorized)</option>
-          {subjects.map((subject) => (
-            <option key={subject.id} value={subject.id}>
-              {subject.name}
-            </option>
-          ))}
-        </select>
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".pdf,application/pdf"
-          onChange={(event) =>
-            setSelectedFile(event.target.files?.[0] || null)
-          }
-          disabled={uploading}
-          className="flex-1 rounded-xl border border-border bg-page px-3 py-2.5 text-sm text-foreground-soft file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-600 file:px-4 file:py-2 file:text-sm file:font-semibold file:text-white disabled:opacity-50"
-        />
-
-        <button
-          type="button"
-          onClick={onUpload}
-          disabled={uploading || !selectedFile}
-          className="flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <FileText size={16} />
-          {uploading ? "Uploading..." : "Upload"}
-        </button>
-
-      </div>
-
-      {uploading && (
-        <p className="mt-3 text-xs text-muted-foreground">
-          Extracting text and creating embeddings. Please wait...
-        </p>
-      )}
-
+      <AnimatePresence>
+        {showUpload && (
+          <Dialog labelledBy="upload-title" onClose={() => setShowUpload(false)} busy={uploading} className="max-w-xl">
+            <div className="overflow-y-auto p-5 sm:p-7">
+              <div className="mb-5 flex items-center justify-between">
+                <h2 id="upload-title" className="text-2xl font-bold">Upload a PDF</h2>
+                <IconButton icon={X} size={20} label="Close" onClick={() => setShowUpload(false)} disabled={uploading} />
+              </div>
+              {error && <Alert className="mb-4">{error}</Alert>}
+              {dropzone}
+            </div>
+          </Dialog>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { AnimatePresence, m } from "framer-motion";
+import { Bookmark, FileText, GraduationCap, ShieldCheck, Trash2, Users } from "lucide-react";
 
 import {
   deleteUserAsAdmin,
@@ -7,8 +9,30 @@ import {
   getAdminUsers,
   getCurrentUser,
 } from "../api/api";
-import Navbar from "../components/Navbar";
-import StatCard from "../components/StatCard";
+import BarRows from "../components/charts/BarRows";
+import Columns from "../components/charts/Columns";
+import PageBody from "../components/PageBody";
+import PageHeader from "../components/PageHeader";
+import Alert from "../components/ui/Alert";
+import IconButton from "../components/ui/IconButton";
+import SearchField from "../components/ui/SearchField";
+import Segmented from "../components/ui/Segmented";
+import Select from "../components/ui/Select";
+import StatTiles from "../components/ui/StatTiles";
+import { formatDate, initials, plural } from "../components/ui/helpers";
+import { perWeek } from "../lib/activity";
+import { confirmAction } from "../lib/confirm";
+
+const WEEKS = 8;
+
+const COMPARE = {
+  newest: (a, b) => new Date(b.created_at) - new Date(a.created_at),
+  name: (a, b) => (a.name || "").localeCompare(b.name || ""),
+  pdfs: (a, b) => b.total_documents - a.total_documents,
+  subjects: (a, b) => b.total_subjects - a.total_subjects,
+};
+
+const ROW_GRID = "md:grid-cols-[minmax(0,2.4fr)_5rem_4rem_8rem_6rem_2.5rem]";
 
 function Admin() {
   const navigate = useNavigate();
@@ -16,6 +40,10 @@ function Admin() {
   const [stats, setStats] = useState(null);
   const [users, setUsers] = useState([]);
   const [currentUserId, setCurrentUserId] = useState(null);
+
+  const [search, setSearch] = useState("");
+  const [role, setRole] = useState("all");
+  const [sortBy, setSortBy] = useState("newest");
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -57,9 +85,11 @@ function Admin() {
   }, [navigate]);
 
   async function handleDeleteUser(userId, name) {
-    const confirmed = window.confirm(
-      `Delete "${name}"? This permanently removes their account and all of their data. This cannot be undone.`
-    );
+    const confirmed = await confirmAction({
+      title: `Delete "${name}"?`,
+      text: "This permanently removes their account and all of their data. This cannot be undone.",
+      action: "Delete user",
+    });
 
     if (!confirmed) {
       return;
@@ -92,163 +122,214 @@ function Admin() {
     }
   }
 
-  function formatDate(value) {
-    if (!value) {
-      return "";
-    }
+  const visibleUsers = useMemo(() => {
+    const term = search.trim().toLowerCase();
 
-    return new Date(value).toLocaleDateString();
-  }
+    return users
+      .filter((user) => role === "all" || Boolean(user.is_admin) === (role === "admin"))
+      .filter((user) => !term || [user.name, user.email].some((text) => text?.toLowerCase().includes(term)))
+      .sort(COMPARE[sortBy]);
+  }, [users, search, role, sortBy]);
 
-  return (
-    <div className="min-h-screen bg-page text-foreground">
-      <Navbar />
+  const signUps = useMemo(() => perWeek(users.map((user) => user.created_at), WEEKS), [users]);
 
-      {/* Main */}
-      <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
+  const adminCount = users.filter((user) => user.is_admin).length;
 
-        {loading ? (
-          <p className="text-foreground-soft">
-            Loading admin dashboard...
-          </p>
-        ) : error && !stats ? (
-          <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-red-400">
-            {error}
+  function renderBody() {
+    const content = [
+      ["Subjects", stats.total_subjects],
+      ["PDFs", stats.total_documents],
+      ["Summaries", stats.total_summaries],
+      ["Quizzes", stats.total_quizzes],
+      ["Flashcard decks", stats.total_flashcard_decks],
+      ["Flashcards", stats.total_flashcards],
+    ].map(([label, value]) => ({ key: label, label, value: Number(value) }));
+
+    return (
+      <div className="space-y-5">
+        <AnimatePresence initial={false}>
+          {(error || success) && (
+            <m.div
+              key={error || success}
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+            >
+              <Alert
+                tone={error ? "error" : "success"}
+                onDismiss={() => {
+                  setError("");
+                  setSuccess("");
+                }}
+              >
+                {error || success}
+              </Alert>
+            </m.div>
+          )}
+        </AnimatePresence>
+
+        <StatTiles
+          items={[
+            { label: "Users", icon: Users, value: Number(stats.total_users), caption: `${stats.new_users_last_7_days} new this week` },
+            { label: "PDFs", icon: FileText, value: Number(stats.total_documents), caption: `${Number(stats.total_chunks).toLocaleString()} chunks indexed` },
+            { label: "Quiz attempts", icon: GraduationCap, value: Number(stats.total_quiz_attempts), caption: `On ${Number(stats.total_quizzes).toLocaleString()} quizzes` },
+            { label: "Saved questions", icon: Bookmark, value: Number(stats.total_saved_questions), caption: "Across all accounts" },
+          ]}
+        />
+
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <section className="panel flex min-w-0 flex-col p-5 sm:p-7">
+            <h2 className="text-xl font-bold">New accounts</h2>
+            <p className="mb-6 mt-1 text-foreground-soft">Sign-ups in each of the last {WEEKS} weeks.</p>
+            <div className="flex min-h-56 flex-1 flex-col">
+              <Columns columns={signUps} label="New accounts per week" />
+            </div>
+          </section>
+
+          <section className="panel min-w-0 p-5 sm:p-7">
+            <h2 className="text-xl font-bold">What people have made</h2>
+            <p className="mb-3 mt-1 text-foreground-soft">Totals across every account.</p>
+            <BarRows rows={content} max={Math.max(1, ...content.map((row) => row.value))} label="Content totals" />
+          </section>
+        </div>
+
+        <section className="pt-5">
+          <h2 className="text-2xl font-bold">Registered users</h2>
+
+          <div className="mt-4 flex flex-col gap-3 lg:flex-row">
+            <SearchField value={search} onChange={setSearch} label="Search name or email" className="flex-1" />
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <Segmented
+                label="Role"
+                value={role}
+                onChange={setRole}
+                options={[
+                  { value: "all", label: "All", count: users.length },
+                  { value: "student", label: "Students", count: users.length - adminCount },
+                  { value: "admin", label: "Admins", count: adminCount },
+                ]}
+              />
+              <Select aria-label="Sort users" value={sortBy} onChange={(event) => setSortBy(event.target.value)} className="sm:w-44">
+                <option value="newest">Newest first</option>
+                <option value="name">Name A to Z</option>
+                <option value="pdfs">Most PDFs</option>
+                <option value="subjects">Most subjects</option>
+              </Select>
+            </div>
           </div>
-        ) : (
-          <>
 
-            <p className="text-sm font-semibold uppercase tracking-widest text-indigo-500">
-              Admin
-            </p>
+          <p className="sr-only" aria-live="polite">{plural(visibleUsers.length, "user")} shown</p>
 
-            <h2 className="mt-2 text-3xl font-bold">
-              Platform Overview
-            </h2>
-
-            <p className="mt-2 text-foreground-soft">
-              Usage across every registered StudyPilot account.
-            </p>
-
-            {error && (
-              <div className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-                {error}
-              </div>
-            )}
-
-            {success && (
-              <div className="mt-6 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-400">
-                {success}
-              </div>
-            )}
-
-            {/* Stat Cards */}
-            <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <StatCard label="Total Users" value={stats.total_users} />
-              <StatCard label="New Users (7d)" value={stats.new_users_last_7_days} />
-              <StatCard label="Subjects" value={stats.total_subjects} />
-              <StatCard label="Documents" value={stats.total_documents} />
-              <StatCard label="Text Chunks" value={stats.total_chunks} />
-              <StatCard label="Summaries" value={stats.total_summaries} />
-              <StatCard label="Quizzes" value={stats.total_quizzes} />
-              <StatCard label="Quiz Attempts" value={stats.total_quiz_attempts} />
-              <StatCard label="Flashcard Decks" value={stats.total_flashcard_decks} />
-              <StatCard label="Flashcards" value={stats.total_flashcards} />
+          <div className="panel mt-4 overflow-hidden">
+            {/* Column labels (desktop) */}
+            <div aria-hidden="true" className={`hidden gap-4 border-b border-border px-5 py-3 text-sm font-semibold text-muted-foreground md:grid ${ROW_GRID}`}>
+              <span>User</span>
+              <span className="text-right">Subjects</span>
+              <span className="text-right">PDFs</span>
+              <span className="pl-4">Joined</span>
+              <span>Role</span>
             </div>
 
-            {/* Users Table */}
-            <div className="mt-10">
+            {visibleUsers.length === 0 ? (
+              <p className="px-5 py-12 text-center text-lg text-foreground-soft">
+                No users match.
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch("");
+                    setRole("all");
+                  }}
+                  className="ml-3 font-semibold text-brand-500 underline underline-offset-4"
+                >
+                  Clear filters
+                </button>
+              </p>
+            ) : (
+              <ul className="divide-y divide-border">
+                <AnimatePresence initial={false}>
+                  {visibleUsers.map((user) => {
+                    const isMe = user.id === currentUserId;
 
-              <div className="flex items-center justify-between">
-                <h3 className="text-xl font-bold">
-                  Registered Users
-                </h3>
-
-                <span className="rounded-full bg-surface-muted px-3 py-1 text-xs text-muted-foreground">
-                  {users.length}
-                </span>
-              </div>
-
-              <div className="mt-4 overflow-x-auto rounded-2xl border border-border bg-surface">
-                <table className="w-full min-w-[720px] text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
-                      <th className="px-5 py-3 font-medium">Name</th>
-                      <th className="px-5 py-3 font-medium">Email</th>
-                      <th className="px-5 py-3 font-medium">Subjects</th>
-                      <th className="px-5 py-3 font-medium">Documents</th>
-                      <th className="px-5 py-3 font-medium">Joined</th>
-                      <th className="px-5 py-3 font-medium">Role</th>
-                      <th className="px-5 py-3 font-medium"></th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {users.map((user) => (
-                      <tr
+                    return (
+                      <m.li
                         key={user.id}
-                        className="border-b border-border last:border-0"
+                        layout="position"
+                        exit={{ opacity: 0, x: -40, transition: { duration: 0.22 } }}
+                        className={`grid min-h-18 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 px-4 py-3 transition-colors hover:bg-hover sm:px-5 ${ROW_GRID}`}
                       >
-                        <td className="px-5 py-3 font-medium text-foreground">
-                          {user.name}
-                        </td>
+                        <div className="flex min-w-0 items-center gap-3.5">
+                          <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-brand-500/15 font-display font-bold text-brand-500">
+                            {initials(user.name)}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold">
+                              {user.name}
+                              {isMe && <span className="ml-2 font-normal text-muted-foreground">(you)</span>}
+                            </p>
+                            <p className="truncate text-sm text-muted-foreground">{user.email}</p>
+                          </div>
+                        </div>
 
-                        <td className="px-5 py-3 text-foreground-soft">
-                          {user.email}
-                        </td>
+                        {/* Mobile: one meta line under the name */}
+                        <p className="col-span-2 row-start-2 pl-14.5 text-sm text-foreground-soft md:hidden">
+                          {plural(user.total_subjects, "subject")}, {plural(user.total_documents, "PDF")}, joined {formatDate(user.created_at, true)}
+                          {user.is_admin ? ", admin" : ""}
+                        </p>
 
-                        <td className="px-5 py-3 text-foreground-soft">
-                          {user.total_subjects}
-                        </td>
-
-                        <td className="px-5 py-3 text-foreground-soft">
-                          {user.total_documents}
-                        </td>
-
-                        <td className="px-5 py-3 text-foreground-soft">
-                          {formatDate(user.created_at)}
-                        </td>
-
-                        <td className="px-5 py-3">
+                        <span className="hidden text-right tabular-nums md:block">{user.total_subjects}</span>
+                        <span className="hidden text-right tabular-nums md:block">{user.total_documents}</span>
+                        <span className="hidden pl-4 text-foreground-soft md:block">{formatDate(user.created_at)}</span>
+                        <span className="hidden md:block">
                           {user.is_admin ? (
-                            <span className="rounded-full bg-indigo-600/10 px-2.5 py-0.5 text-xs font-semibold text-indigo-500">
+                            <span className="flex items-center gap-1.5 font-semibold text-brand-500">
+                              <ShieldCheck size={17} />
                               Admin
                             </span>
                           ) : (
-                            <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-xs text-muted-foreground">
-                              Student
-                            </span>
+                            <span className="text-foreground-soft">Student</span>
                           )}
-                        </td>
+                        </span>
 
-                        <td className="px-5 py-3 text-right">
-                          {user.id !== currentUserId && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleDeleteUser(user.id, user.name)
-                              }
+                        <span className="col-start-2 row-start-1 flex min-h-10 justify-end md:col-start-auto md:row-start-auto">
+                          {!isMe && (
+                            <IconButton
+                              icon={Trash2}
+                              tone="danger"
+                              label={`Delete ${user.name}`}
+                              onClick={() => handleDeleteUser(user.id, user.name)}
                               disabled={deletingId === user.id}
-                              className="rounded-lg border border-border px-3 py-1.5 text-xs text-muted-foreground transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400 disabled:opacity-50"
-                            >
-                              {deletingId === user.id
-                                ? "Deleting..."
-                                : "Delete"}
-                            </button>
+                            />
                           )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                        </span>
+                      </m.li>
+                    );
+                  })}
+                </AnimatePresence>
+              </ul>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
 
-            </div>
+  return (
+    <div>
+      <PageHeader title="Admin" description="Usage across every registered StudyPilot account." />
 
-          </>
+      <PageBody>
+        {loading || (!stats && !error) ? (
+          <div className="space-y-5" aria-busy="true">
+            <div className="skeleton h-32" />
+            <div className="skeleton h-72" />
+            <div className="skeleton h-72" />
+          </div>
+        ) : error && !stats ? (
+          <Alert>{error}</Alert>
+        ) : (
+          renderBody()
         )}
-
-      </main>
+      </PageBody>
     </div>
   );
 }

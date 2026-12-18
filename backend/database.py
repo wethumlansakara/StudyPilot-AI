@@ -1,11 +1,17 @@
+import atexit
 import os
+import threading
+
 import numpy as np
 import psycopg
 
 from dotenv import load_dotenv
 from psycopg.rows import dict_row
 from psycopg.types.json import Json
+from psycopg_pool import ConnectionPool
 from pgvector.psycopg import register_vector
+
+from study import schedule_review
 
 
 # ============================================================
@@ -19,6 +25,19 @@ DB_PORT = os.getenv("DB_PORT", "5432")
 DB_NAME = os.getenv("DB_NAME", "studypilot")
 DB_USER = os.getenv("DB_USER", "postgres")
 DB_PASSWORD = os.getenv("DB_PASSWORD")
+
+# Connections kept open and shared between requests. A request that
+# finds all of them busy waits up to DB_POOL_TIMEOUT_SECONDS.
+DB_POOL_MIN_SIZE = int(os.getenv("DB_POOL_MIN_SIZE", "1"))
+DB_POOL_MAX_SIZE = int(os.getenv("DB_POOL_MAX_SIZE", "10"))
+DB_POOL_TIMEOUT_SECONDS = float(os.getenv("DB_POOL_TIMEOUT_SECONDS", "30"))
+
+
+class ConflictError(ValueError):
+    """
+    A request that clashes with existing data. The message is written
+    for the user, so it is safe to return in an API response.
+    """
 
 
 # ============================================================
@@ -50,24 +69,91 @@ def _ensure_vector_extension():
         connection.close()
 
 
+class PooledConnection(psycopg.Connection):
+    """
+    A connection whose close() hands it back to the pool.
+    """
+
+    def close(self):
+        # Even a SELECT opens a transaction. End it here, so read-only
+        # queries don't go back to the pool with one still open.
+        if (
+            not self.closed
+            and self.info.transaction_status
+            != psycopg.pq.TransactionStatus.IDLE
+        ):
+            try:
+                self.rollback()
+            except psycopg.Error:
+                # A broken connection: the pool discards and replaces it
+                pass
+
+        super().close()
+
+
+_pool = None
+_pool_lock = threading.Lock()
+
+
+def _get_pool():
+    """
+    Return the shared connection pool, opening it on first use.
+    """
+
+    global _pool
+
+    with _pool_lock:
+        if _pool is None:
+            _pool = ConnectionPool(
+                kwargs={
+                    "host": DB_HOST,
+                    "port": DB_PORT,
+                    "dbname": DB_NAME,
+                    "user": DB_USER,
+                    "password": DB_PASSWORD,
+                    "row_factory": dict_row
+                },
+                connection_class=PooledConnection,
+                min_size=DB_POOL_MIN_SIZE,
+                max_size=max(DB_POOL_MIN_SIZE, DB_POOL_MAX_SIZE),
+                timeout=DB_POOL_TIMEOUT_SECONDS,
+                # Enable pgvector Python support
+                configure=register_vector,
+                # Replace connections that died, e.g. when PostgreSQL
+                # was restarted
+                check=ConnectionPool.check_connection,
+                close_returns=True,
+                name="studypilot",
+                open=True
+            )
+
+        return _pool
+
+
+def close_pool():
+    """
+    Close every pooled connection. The next query opens a new pool.
+    """
+
+    global _pool
+
+    with _pool_lock:
+        pool, _pool = _pool, None
+
+    if pool is not None:
+        pool.close()
+
+
+atexit.register(close_pool)
+
+
 def get_connection():
     """
-    Create and return a PostgreSQL connection.
+    Borrow a PostgreSQL connection from the pool. Call close() when
+    done (every function below does, in `finally`) to return it.
     """
 
-    connection = psycopg.connect(
-        host=DB_HOST,
-        port=DB_PORT,
-        dbname=DB_NAME,
-        user=DB_USER,
-        password=DB_PASSWORD,
-        row_factory=dict_row
-    )
-
-    # Enable pgvector Python support
-    register_vector(connection)
-
-    return connection
+    return _get_pool().getconn()
 
 
 # ============================================================
@@ -319,6 +405,17 @@ def init_database():
                 """
             )
 
+            # Timed exams. started_at and expires_at are only set
+            # while the student is sitting one.
+            cursor.execute(
+                """
+                ALTER TABLE quizzes
+                ADD COLUMN IF NOT EXISTS time_limit_minutes INTEGER,
+                ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+                """
+            )
+
             # ------------------------------------------------
             # QUIZ QUESTIONS
             # ------------------------------------------------
@@ -382,6 +479,15 @@ def init_database():
 
                     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
                 );
+                """
+            )
+
+            # Handed in after a timed exam had run out
+            cursor.execute(
+                """
+                ALTER TABLE quiz_attempts
+                ADD COLUMN IF NOT EXISTS submitted_late
+                BOOLEAN NOT NULL DEFAULT FALSE;
                 """
             )
 
@@ -509,6 +615,23 @@ def init_database():
                 """
             )
 
+            # Spaced repetition (SM-2), added to existing installs on
+            # startup. A card without a next review has never been
+            # scheduled, so it is due straight away.
+            cursor.execute(
+                """
+                ALTER TABLE flashcards
+                ADD COLUMN IF NOT EXISTS ease_factor
+                    DOUBLE PRECISION NOT NULL DEFAULT 2.5,
+                ADD COLUMN IF NOT EXISTS interval_days
+                    INTEGER NOT NULL DEFAULT 0,
+                ADD COLUMN IF NOT EXISTS repetitions
+                    INTEGER NOT NULL DEFAULT 0,
+                ADD COLUMN IF NOT EXISTS next_review_at TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS last_reviewed_at TIMESTAMPTZ;
+                """
+            )
+
             # ------------------------------------------------
             # FLASHCARD INDEXES
             # ------------------------------------------------
@@ -583,6 +706,64 @@ def init_database():
                 """
             )
 
+            # ------------------------------------------------
+            # ACTIVITY LOG
+            # ------------------------------------------------
+            # One row per student, day and kind of studying. It
+            # points at no document, quiz or card, so deleting those
+            # never shortens a streak. activity_date is the student's
+            # own calendar day.
+            # ------------------------------------------------
+
+            cursor.execute(
+                "SELECT to_regclass('activity_log') IS NULL AS is_new;"
+            )
+            activity_log_is_new = cursor.fetchone()["is_new"]
+
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS activity_log (
+                    user_id INTEGER NOT NULL
+                        REFERENCES users(id)
+                        ON DELETE CASCADE,
+
+                    activity_date DATE NOT NULL,
+
+                    event_type VARCHAR(30) NOT NULL
+                        CHECK (event_type IN (
+                            'pdf_upload',
+                            'quiz_attempt',
+                            'flashcard_review',
+                            'ai_question'
+                        )),
+
+                    event_count INTEGER NOT NULL DEFAULT 1,
+
+                    PRIMARY KEY (user_id, activity_date, event_type)
+                );
+                """
+            )
+
+            # Once only: carry over the history that still exists, so
+            # nobody's streak restarts with this update.
+            if activity_log_is_new:
+                cursor.execute(
+                    """
+                    INSERT INTO activity_log (
+                        user_id, activity_date, event_type, event_count
+                    )
+                    SELECT user_id, created_at::date, 'pdf_upload', COUNT(*)
+                    FROM documents
+                    WHERE user_id IS NOT NULL AND created_at IS NOT NULL
+                    GROUP BY user_id, created_at::date
+                    UNION ALL
+                    SELECT user_id, created_at::date, 'quiz_attempt', COUNT(*)
+                    FROM quiz_attempts
+                    WHERE user_id IS NOT NULL AND created_at IS NOT NULL
+                    GROUP BY user_id, created_at::date;
+                    """
+                )
+
         connection.commit()
 
     except Exception:
@@ -637,7 +818,7 @@ def save_document(
                 subject = cursor.fetchone()
 
                 if not subject:
-                    raise ValueError(
+                    raise ConflictError(
                         "Subject does not exist or does not belong "
                         "to this user."
                     )
@@ -663,7 +844,7 @@ def save_document(
             existing = cursor.fetchone()
 
             if existing:
-                raise ValueError(
+                raise ConflictError(
                     f"Document '{filename}' already exists "
                     f"in your account."
                 )
@@ -1165,7 +1346,7 @@ def create_user(
             existing_user = cursor.fetchone()
 
             if existing_user:
-                raise ValueError(
+                raise ConflictError(
                     "An account with this email already exists."
                 )
 
@@ -1373,7 +1554,8 @@ def get_admin_stats():
                     (SELECT COUNT(*) FROM quizzes) AS total_quizzes,
                     (SELECT COUNT(*) FROM quiz_attempts) AS total_quiz_attempts,
                     (SELECT COUNT(*) FROM flashcard_decks) AS total_flashcard_decks,
-                    (SELECT COUNT(*) FROM flashcards) AS total_flashcards;
+                    (SELECT COUNT(*) FROM flashcards) AS total_flashcards,
+                    (SELECT COUNT(*) FROM saved_questions) AS total_saved_questions;
                 """
             )
 
@@ -1472,7 +1654,7 @@ def create_subject(
             existing = cursor.fetchone()
 
             if existing:
-                raise ValueError(
+                raise ConflictError(
                     f"Subject '{name}' already exists "
                     "in your account."
                 )
@@ -1540,7 +1722,19 @@ def get_subjects(user_id):
 
                     COUNT(DISTINCT d.id) AS total_documents,
 
-                    COUNT(c.id) AS total_chunks
+                    COUNT(c.id) AS total_chunks,
+
+                    -- Subqueries, not joins: joining these too would
+                    -- multiply the chunk count above.
+                    (
+                        SELECT COUNT(*) FROM quizzes q
+                        WHERE q.subject_id = s.id
+                    ) AS total_quizzes,
+
+                    (
+                        SELECT COUNT(*) FROM flashcard_decks f
+                        WHERE f.subject_id = s.id
+                    ) AS total_flashcard_decks
 
                 FROM subjects s
 
@@ -1572,6 +1766,8 @@ def get_subjects(user_id):
                 "description": row["description"],
                 "total_documents": row["total_documents"],
                 "total_chunks": row["total_chunks"],
+                "total_quizzes": row["total_quizzes"],
+                "total_flashcard_decks": row["total_flashcard_decks"],
                 "created_at": row["created_at"]
             }
             for row in rows
@@ -1634,6 +1830,96 @@ def get_subject(
             )
 
             return cursor.fetchone()
+
+    finally:
+        connection.close()
+
+
+# ============================================================
+# UPDATE USER SUBJECT
+# ============================================================
+
+def update_subject(
+    subject_id,
+    user_id,
+    name,
+    description=None
+):
+    """
+    Rename a subject and/or change its description, only if it
+    belongs to the logged-in user. Returns None if it doesn't.
+    """
+
+    connection = get_connection()
+
+    name = name.strip()
+
+    if description is not None:
+        description = description.strip() or None
+
+    try:
+        with connection.cursor() as cursor:
+
+            # Same duplicate rule as create_subject, ignoring itself
+            cursor.execute(
+                """
+                SELECT id
+                FROM subjects
+
+                WHERE user_id = %s
+                AND LOWER(name) = LOWER(%s)
+                AND id <> %s
+
+                LIMIT 1;
+                """,
+                (
+                    user_id,
+                    name,
+                    subject_id
+                )
+            )
+
+            if cursor.fetchone():
+                raise ConflictError(
+                    f"Subject '{name}' already exists "
+                    "in your account."
+                )
+
+            cursor.execute(
+                """
+                UPDATE subjects
+
+                SET
+                    name = %s,
+                    description = %s
+
+                WHERE id = %s
+                AND user_id = %s
+
+                RETURNING
+                    id,
+                    user_id,
+                    name,
+                    description,
+                    created_at;
+                """,
+                (
+                    name,
+                    description,
+                    subject_id,
+                    user_id
+                )
+            )
+
+            subject = cursor.fetchone()
+
+        connection.commit()
+
+        return subject
+
+    except Exception:
+        connection.rollback()
+        raise
 
     finally:
         connection.close()
@@ -2069,7 +2355,8 @@ def create_quiz(
     title,
     model_used,
     questions,
-    is_exam=False
+    is_exam=False,
+    time_limit_minutes=None
 ):
     """
     Save a generated quiz and all of its questions in one
@@ -2091,10 +2378,11 @@ def create_quiz(
                     document_id,
                     title,
                     model_used,
-                    is_exam
+                    is_exam,
+                    time_limit_minutes
                 )
 
-                VALUES (%s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
 
                 RETURNING
                     id,
@@ -2104,6 +2392,9 @@ def create_quiz(
                     title,
                     model_used,
                     is_exam,
+                    time_limit_minutes,
+                    started_at,
+                    expires_at,
                     created_at;
                 """,
                 (
@@ -2112,7 +2403,8 @@ def create_quiz(
                     document_id,
                     title,
                     model_used,
-                    is_exam
+                    is_exam,
+                    time_limit_minutes
                 )
             )
 
@@ -2205,6 +2497,9 @@ def get_quiz(
                     title,
                     model_used,
                     is_exam,
+                    time_limit_minutes,
+                    started_at,
+                    expires_at,
                     created_at
 
                 FROM quizzes
@@ -2273,6 +2568,58 @@ def get_quiz_questions(
 
 
 # ============================================================
+# START A TIMED EXAM
+# ============================================================
+
+def start_quiz(
+    quiz_id,
+    user_id,
+    now
+):
+    """
+    Start the clock on a timed exam and return the quiz. An exam that
+    is already running keeps its time; one that ran out starts again.
+    """
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+
+            cursor.execute(
+                """
+                UPDATE quizzes
+                SET
+                    started_at = %s,
+                    expires_at = %s
+                        + make_interval(mins => time_limit_minutes)
+                WHERE id = %s
+                AND user_id = %s
+                AND time_limit_minutes IS NOT NULL
+                AND (expires_at IS NULL OR expires_at <= %s);
+                """,
+                (
+                    now,
+                    now,
+                    quiz_id,
+                    user_id,
+                    now
+                )
+            )
+
+        connection.commit()
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+    return get_quiz(quiz_id, user_id)
+
+
+# ============================================================
 # LIST QUIZZES
 # ============================================================
 
@@ -2298,6 +2645,7 @@ def get_quizzes(
             q.title,
             q.model_used,
             q.is_exam,
+            q.time_limit_minutes,
             q.created_at,
 
             COUNT(DISTINCT qq.id) AS total_questions,
@@ -2402,18 +2750,59 @@ def save_quiz_attempt(
     graded_questions,
     correct_count,
     score_percent,
-    answer_rows
+    answer_rows,
+    late_after=None
 ):
     """
     Save a graded quiz attempt and each individual answer.
     `answer_rows` is a list of dicts with keys: question_id,
     user_answer, is_correct.
+
+    Pass `late_after` for a timed exam: an exam that expired before
+    that moment is marked late. Handing in ends the exam, so this
+    returns None if it isn't running (say, a second tab).
     """
 
     connection = get_connection()
 
     try:
         with connection.cursor() as cursor:
+
+            submitted_late = False
+
+            if late_after is not None:
+
+                # Locked, so an exam can only be handed in once
+                cursor.execute(
+                    """
+                    SELECT expires_at
+                    FROM quizzes
+                    WHERE id = %s
+                    AND expires_at IS NOT NULL
+                    FOR UPDATE;
+                    """,
+                    (
+                        quiz_id,
+                    )
+                )
+
+                running = cursor.fetchone()
+
+                if not running:
+                    return None
+
+                submitted_late = running["expires_at"] < late_after
+
+                cursor.execute(
+                    """
+                    UPDATE quizzes
+                    SET started_at = NULL, expires_at = NULL
+                    WHERE id = %s;
+                    """,
+                    (
+                        quiz_id,
+                    )
+                )
 
             cursor.execute(
                 """
@@ -2423,10 +2812,11 @@ def save_quiz_attempt(
                     total_questions,
                     graded_questions,
                     correct_count,
-                    score_percent
+                    score_percent,
+                    submitted_late
                 )
 
-                VALUES (%s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
 
                 RETURNING
                     id,
@@ -2436,6 +2826,7 @@ def save_quiz_attempt(
                     graded_questions,
                     correct_count,
                     score_percent,
+                    submitted_late,
                     created_at;
                 """,
                 (
@@ -2444,7 +2835,8 @@ def save_quiz_attempt(
                     total_questions,
                     graded_questions,
                     correct_count,
-                    score_percent
+                    score_percent,
+                    submitted_late
                 )
             )
 
@@ -2608,7 +3000,12 @@ def create_flashcard_deck(
                         order_index,
                         question,
                         answer,
-                        is_known;
+                        is_known,
+                        ease_factor,
+                        interval_days,
+                        repetitions,
+                        next_review_at,
+                        TRUE AS is_due;
                     """,
                     (
                         deck["id"],
@@ -2687,10 +3084,12 @@ def get_flashcard_deck(
 # ============================================================
 
 def get_flashcards(
-    deck_id
+    deck_id,
+    day_end
 ):
     """
-    Return every card in a deck, in order.
+    Return every card in a deck, in order. `day_end` is when the
+    student's day ends: cards scheduled before it are due.
     """
 
     connection = get_connection()
@@ -2706,7 +3105,15 @@ def get_flashcards(
                     order_index,
                     question,
                     answer,
-                    is_known
+                    is_known,
+                    ease_factor,
+                    interval_days,
+                    repetitions,
+                    next_review_at,
+                    (
+                        next_review_at IS NULL
+                        OR next_review_at < %s
+                    ) AS is_due
 
                 FROM flashcards
 
@@ -2715,7 +3122,8 @@ def get_flashcards(
                 ORDER BY order_index;
                 """,
                 (
-                    deck_id,
+                    day_end,
+                    deck_id
                 )
             )
 
@@ -2731,13 +3139,14 @@ def get_flashcards(
 
 def get_flashcard_decks(
     user_id,
+    day_end,
     subject_id=None,
     document_id=None
 ):
     """
     Return the logged-in user's flashcard decks, optionally
     filtered by subject and/or document, including card counts
-    and how many cards are marked as known.
+    and how many cards are known and due before `day_end`.
     """
 
     connection = get_connection()
@@ -2753,7 +3162,12 @@ def get_flashcard_decks(
             d.created_at,
 
             COUNT(f.id) AS total_cards,
-            COUNT(f.id) FILTER (WHERE f.is_known) AS known_cards
+            COUNT(f.id) FILTER (WHERE f.is_known) AS known_cards,
+            COUNT(f.id) FILTER (
+                WHERE f.next_review_at IS NULL
+                OR f.next_review_at < %s
+            ) AS due_cards,
+            MIN(f.next_review_at) AS next_review_at
 
         FROM flashcard_decks d
 
@@ -2763,7 +3177,7 @@ def get_flashcard_decks(
         WHERE d.user_id = %s
     """
 
-    params = [user_id]
+    params = [day_end, user_id]
 
     if subject_id is not None:
         query += " AND d.subject_id = %s"
@@ -2838,18 +3252,20 @@ def delete_flashcard_deck(
 
 
 # ============================================================
-# UPDATE FLASHCARD KNOWN STATUS
+# REVIEW A FLASHCARD
 # ============================================================
 
-def set_flashcard_known(
+def review_flashcard(
     card_id,
     deck_id,
     user_id,
-    is_known
+    is_known,
+    now,
+    timezone
 ):
     """
-    Mark one card as known/unknown, only if the card's deck
-    belongs to the logged-in user.
+    Mark one card as known/unknown and schedule its next review with
+    SM-2, only if the card's deck belongs to the logged-in user.
     """
 
     connection = get_connection()
@@ -2857,33 +3273,70 @@ def set_flashcard_known(
     try:
         with connection.cursor() as cursor:
 
+            # Locked, so two quick reviews can't both start from the
+            # same schedule
+            cursor.execute(
+                """
+                SELECT
+                    f.ease_factor,
+                    f.interval_days,
+                    f.repetitions,
+                    f.next_review_at
+                FROM flashcards f
+                JOIN flashcard_decks d
+                    ON d.id = f.deck_id
+                WHERE f.id = %s
+                AND f.deck_id = %s
+                AND d.user_id = %s
+                FOR UPDATE OF f;
+                """,
+                (
+                    card_id,
+                    deck_id,
+                    user_id
+                )
+            )
+
+            card = cursor.fetchone()
+
+            if not card:
+                return None
+
+            schedule = schedule_review(card, is_known, now, timezone)
+
+            # A reviewed card is always scheduled for a later day
             cursor.execute(
                 """
                 UPDATE flashcards
-
-                SET is_known = %s
-
+                SET
+                    is_known = %s,
+                    ease_factor = %s,
+                    interval_days = %s,
+                    repetitions = %s,
+                    next_review_at = %s,
+                    last_reviewed_at = %s
                 WHERE id = %s
-                AND deck_id = %s
-                AND deck_id IN (
-                    SELECT id
-                    FROM flashcard_decks
-                    WHERE user_id = %s
-                )
-
                 RETURNING
                     id,
                     deck_id,
                     order_index,
                     question,
                     answer,
-                    is_known;
+                    is_known,
+                    ease_factor,
+                    interval_days,
+                    repetitions,
+                    next_review_at,
+                    FALSE AS is_due;
                 """,
                 (
                     is_known,
-                    card_id,
-                    deck_id,
-                    user_id
+                    schedule["ease_factor"],
+                    schedule["interval_days"],
+                    schedule["repetitions"],
+                    schedule["next_review_at"],
+                    now,
+                    card_id
                 )
             )
 
@@ -2902,11 +3355,91 @@ def set_flashcard_known(
 
 
 # ============================================================
+# ACTIVITY LOG
+# ============================================================
+
+def record_activity(
+    user_id,
+    activity_date,
+    event_type
+):
+    """
+    Count one study event on the student's calendar day.
+    """
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO activity_log (
+                    user_id,
+                    activity_date,
+                    event_type
+                )
+                VALUES (%s, %s, %s)
+                ON CONFLICT (user_id, activity_date, event_type)
+                DO UPDATE SET
+                    event_count = activity_log.event_count + 1;
+                """,
+                (
+                    user_id,
+                    activity_date,
+                    event_type
+                )
+            )
+
+        connection.commit()
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+def get_activity(
+    user_id
+):
+    """
+    Return all of the logged-in user's study activity, one row per
+    day and event type, oldest first.
+    """
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT
+                    activity_date,
+                    event_type,
+                    event_count
+                FROM activity_log
+                WHERE user_id = %s
+                ORDER BY activity_date;
+                """,
+                (
+                    user_id,
+                )
+            )
+
+            return cursor.fetchall()
+
+    finally:
+        connection.close()
+
+
+# ============================================================
 # PROGRESS: OVERVIEW COUNTS
 # ============================================================
 
 def get_progress_overview(
-    user_id
+    user_id,
+    day_end
 ):
     """
     Return the logged-in user's overall study stats for the
@@ -2951,7 +3484,16 @@ def get_progress_overview(
                     (SELECT COUNT(*) FROM flashcards f
                         JOIN flashcard_decks d ON d.id = f.deck_id
                         WHERE d.user_id = %s AND f.is_known
-                    ) AS total_known_flashcards;
+                    ) AS total_known_flashcards,
+
+                    (SELECT COUNT(*) FROM flashcards f
+                        JOIN flashcard_decks d ON d.id = f.deck_id
+                        WHERE d.user_id = %s
+                        AND (
+                            f.next_review_at IS NULL
+                            OR f.next_review_at < %s
+                        )
+                    ) AS total_due_flashcards;
                 """,
                 (
                     user_id,
@@ -2960,7 +3502,9 @@ def get_progress_overview(
                     user_id,
                     user_id,
                     user_id,
-                    user_id
+                    user_id,
+                    user_id,
+                    day_end
                 )
             )
 

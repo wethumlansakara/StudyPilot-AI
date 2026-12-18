@@ -1,15 +1,142 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FileText } from "lucide-react";
+import { AnimatePresence, m } from "framer-motion";
+import {
+  ArrowUp,
+  Bot,
+  FileText,
+  Layers,
+  Lightbulb,
+  ListChecks,
+  RotateCcw,
+  Sparkles,
+  Square,
+  SquarePen,
+  Target,
+} from "lucide-react";
 
 import {
-  askStudyPilot,
   deleteSavedQuestion,
   saveQuestion,
+  streamStudyPilot,
 } from "../api/api";
+import { queryClient } from "../api/queries";
 import MarkdownContent from "./MarkdownContent";
 import BookmarkButton from "./BookmarkButton";
 import CitationViewer from "./CitationViewer";
+import CopyButton from "./ui/CopyButton";
+import Kbd from "./ui/Kbd";
+import { isTypingTarget, plural } from "./ui/helpers";
 
+const STARTERS = [
+  { icon: Sparkles, text: "Summarise the key concepts in this material." },
+  { icon: Lightbulb, text: "Explain the hardest topic here in simple terms." },
+  { icon: ListChecks, text: "Give me 3 exam-style questions with answers." },
+  { icon: Target, text: "What should I revise first, and why?" },
+];
+
+// How much of the conversation goes along with a follow-up question
+const HISTORY_EXCHANGES = 3;
+const HISTORY_ANSWER_CHARS = 4000;
+
+// Text arrives in uneven bursts. It's shown at a steady pace instead, a
+// share of what's waiting at a time, so it never falls far behind.
+const REVEAL_MS = 40;
+const REVEAL_SHARE = 6;
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Finished answers, as the messages the backend expects
+function historyFrom(entries) {
+  return entries
+    .filter((entry) => entry.answer && !entry.error)
+    .slice(-HISTORY_EXCHANGES)
+    .flatMap((entry) => [
+      { role: "user", content: entry.question },
+      { role: "assistant", content: entry.answer.slice(0, HISTORY_ANSWER_CHARS) },
+    ]);
+}
+
+const BUBBLE_SPRING = { type: "spring", stiffness: 320, damping: 30 };
+
+const USER_BUBBLE =
+  "ml-auto w-fit max-w-[88%] whitespace-pre-wrap break-words rounded-3xl rounded-br-lg bg-primary px-5 py-3 text-white sm:max-w-[78%]";
+
+function BotAvatar() {
+  return (
+    <span aria-hidden="true" className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-marker text-ink max-sm:hidden">
+      <Bot size={19} />
+    </span>
+  );
+}
+
+// Until the first words arrive. The citations come before them, so it can
+// say how far the backend has got.
+function Thinking({ sources }) {
+  const pages = sources.length;
+
+  return (
+    <m.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ ...BUBBLE_SPRING, delay: 0.12 }}
+    >
+      <p className="flex items-center gap-2.5 font-semibold text-foreground-soft">
+        <span aria-hidden="true" className="flex gap-1">
+          {[0, 1, 2].map((dot) => (
+            <m.span
+              key={dot}
+              className="h-2 w-2 rounded-full bg-brand-500"
+              animate={{ y: [0, -5, 0] }}
+              transition={{ duration: 0.9, repeat: Infinity, delay: dot * 0.15 }}
+            />
+          ))}
+        </span>
+        {pages > 0 ? `Reading ${plural(pages, "matching page")}` : "Searching your PDFs"}
+      </p>
+      <div aria-hidden="true" className="mt-4 space-y-3">
+        {["w-full", "w-11/12", "w-2/3"].map((width) => (
+          <div key={width} className={`skeleton h-4 ${width}`} />
+        ))}
+      </div>
+    </m.div>
+  );
+}
+
+// Where an answer came from: numbered, and one click from the page itself
+function SourcePills({ sources, active, onOpen }) {
+  return (
+    <div className="mt-5 flex flex-wrap gap-2">
+      {sources.map((source, index) => {
+        const isActive = active?.document_id === source.document_id && active?.page === source.page;
+
+        return (
+          <button
+            key={index}
+            type="button"
+            onClick={() => onOpen(source)}
+            disabled={!source.document_id}
+            aria-pressed={isActive}
+            title={`Open ${source.filename} at page ${source.page}`}
+            className={`inline-flex h-10 max-w-full items-center gap-2 rounded-full border pl-1.5 pr-3.5 text-sm font-semibold transition disabled:cursor-default ${
+              isActive
+                ? "border-marker bg-marker text-ink shadow-[0_0_0_4px_rgb(255_221_74/0.35)]"
+                : "border-border bg-surface text-foreground hover:border-marker hover:bg-marker hover:text-ink hover:shadow-[0_0_0_4px_rgb(255_221_74/0.35)]"
+            }`}
+          >
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-marker text-xs font-bold tabular-nums text-ink">
+              {index + 1}
+            </span>
+            <span className="truncate">{source.filename}</span>
+            <span className="shrink-0 font-normal">page {source.page}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// `className` sets the height. `visible` is false while the panel is kept
+// mounted behind another tab.
 function AiChatPanel({
   scopeType = "subject",
   scopeId = null,
@@ -18,12 +145,20 @@ function AiChatPanel({
   // Subject to file bookmarks under. Defaults to the scope itself
   // when chatting about a whole subject.
   subjectId = null,
+  visible = true,
+  className = "h-[36rem]",
 }) {
   const [chatHistory, setChatHistory] = useState([]);
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
 
-  const chatEndRef = useRef(null);
+  // The request being answered, so it can be stopped
+  const requestRef = useRef(null);
+  // Keep the new answer in view until the student scrolls for themselves
+  const followRef = useRef(false);
+
+  const scrollRef = useRef(null);
+  const inputRef = useRef(null);
 
   // Citation currently open in the side-by-side source viewer
   const [activeCitation, setActiveCitation] = useState(null);
@@ -35,62 +170,124 @@ function AiChatPanel({
   const bookmarkSubjectId =
     subjectId ?? (scopeType === "subject" ? scopeId : null);
 
-  // Start a fresh conversation whenever the scope (document/
-  // subject/all) changes, so answers never mix contexts.
-  useEffect(() => {
-    setChatHistory([]);
-    setActiveCitation(null);
-  }, [scopeType, scopeId]);
+  // Leaving the page stops the answer
+  useEffect(() => () => requestRef.current?.abort(), []);
 
+  // Scroll the message list itself (not the page). This follows the text
+  // down, but stops once the question reaches the top, so a long answer can
+  // be read from its start while the rest is still being written.
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({
-      behavior: "smooth",
-    });
-  }, [chatHistory, asking]);
+    const list = scrollRef.current;
+    const newest = [...(list?.querySelectorAll("[data-entry]") || [])].pop();
 
-  async function handleAsk() {
-    const trimmedQuestion = question.trim();
+    if (followRef.current && newest) {
+      list.scrollTo({ top: newest.offsetTop - 20 });
+    }
+  }, [chatHistory]);
+
+  function stopFollowing() {
+    followRef.current = false;
+  }
+
+  // Press / to start typing
+  useEffect(() => {
+    if (!visible) {
+      return undefined;
+    }
+
+    function handleKeyDown(event) {
+      if (event.key === "/" && !isTypingTarget(event.target) && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        inputRef.current?.focus();
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [visible]);
+
+  async function handleAsk(text = question, previous = chatHistory) {
+    const trimmedQuestion = text.trim();
 
     if (!trimmedQuestion || asking) {
       return;
     }
 
+    const id = `${Date.now()}-${previous.length}`;
+    const request = new AbortController();
+
+    requestRef.current = request;
+    followRef.current = true;
+
     setQuestion("");
     setAsking(true);
+    setChatHistory([
+      ...previous,
+      { id, question: trimmedQuestion, answer: "", sources: [], streaming: true },
+    ]);
+
+    let received = "";
+    let shown = 0;
+
+    const reveal = setInterval(() => {
+      if (shown < received.length) {
+        shown += Math.max(2, Math.ceil((received.length - shown) / REVEAL_SHARE));
+        updateEntry(id, { answer: received.slice(0, shown) });
+      }
+    }, REVEAL_MS);
 
     try {
-      const result = await askStudyPilot(
-        trimmedQuestion,
-        {
-          subjectId: scopeType === "subject" ? scopeId : null,
-          documentId: scopeType === "document" ? scopeId : null,
-        }
-      );
+      const result = await streamStudyPilot(trimmedQuestion, {
+        subjectId: scopeType === "subject" ? scopeId : null,
+        documentId: scopeType === "document" ? scopeId : null,
+        history: historyFrom(previous),
+        signal: request.signal,
+        onSources: (sources) => updateEntry(id, { sources }),
+        onToken: (piece) => {
+          received += piece;
+        },
+      });
 
-      setChatHistory((current) => [
-        ...current,
-        {
-          id: `${Date.now()}-${current.length}`,
-          question: trimmedQuestion,
-          answer: result.answer,
-          sources: result.sources || [],
-        },
-      ]);
+      // Let the last words appear at the same pace. Timers crawl in a
+      // background tab, so skip that there.
+      while (shown < received.length && !request.signal.aborted && !document.hidden) {
+        await wait(REVEAL_MS);
+      }
+
+      updateEntry(id, { answer: result.answer, sources: result.sources || [] });
     } catch (err) {
-      setChatHistory((current) => [
-        ...current,
-        {
-          id: `${Date.now()}-${current.length}`,
-          question: trimmedQuestion,
-          answer: "",
-          error:
-            err.message ||
-            "Could not get an AI answer.",
-        },
-      ]);
+      if (!request.signal.aborted) {
+        updateEntry(id, {
+          answer: received,
+          error: err.message || "Could not get an AI answer.",
+        });
+      } else if (received) {
+        // Stopped part way: what was written is still worth keeping
+        updateEntry(id, { answer: received });
+      } else {
+        setChatHistory((current) => current.filter((entry) => entry.id !== id));
+        setQuestion((current) => current || trimmedQuestion);
+      }
     } finally {
+      clearInterval(reveal);
+      updateEntry(id, { streaming: false });
       setAsking(false);
+      inputRef.current?.focus({ preventScroll: true });
+
+      // The question counts towards today's activity
+      queryClient.invalidateQueries({ queryKey: ["progress"] });
     }
+  }
+
+  function handleRetry(entry) {
+    handleAsk(entry.question, chatHistory.filter((item) => item.id !== entry.id));
+  }
+
+  function handleNewChat() {
+    setChatHistory([]);
+    setActiveCitation(null);
+    inputRef.current?.focus({ preventScroll: true });
   }
 
   function updateEntry(entryId, changes) {
@@ -144,169 +341,205 @@ function AiChatPanel({
     }
   }
 
+  const ScopeIcon = scopeType === "document" ? FileText : Layers;
+
   const title =
-    scopeType === "document"
-      ? `📄 ${contextLabel}`
-      : scopeType === "subject"
-      ? contextLabel
-      : "All Materials";
+    scopeType === "all" ? "All materials" : contextLabel;
 
   const subtitle =
     scopeType === "document"
-      ? "Answers will use only this document."
+      ? "Answers use only this PDF"
       : scopeType === "subject"
-      ? "Answers will use only the uploaded material from this subject."
-      : "Answers will use anything you've uploaded, across every subject.";
+      ? "Answers use only this subject's PDFs"
+      : "Answers use everything you've uploaded";
 
   return (
-    <section className="rounded-2xl border border-border bg-surface p-6">
+    <section aria-label="AI tutor" className={`panel flex flex-col overflow-hidden ${className}`}>
+      <header className="flex shrink-0 items-center gap-3 border-b border-border py-3 pl-4 pr-3 sm:pl-6">
+        <ScopeIcon size={22} className="shrink-0 text-brand-500" />
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-lg font-bold leading-tight">{title}</h2>
+          <p className="truncate text-sm text-muted-foreground">{subtitle}</p>
+        </div>
 
-      <div>
-        <p className="text-sm font-semibold uppercase tracking-wider text-indigo-500">
-          StudyPilot AI
-        </p>
+        {chatHistory.length > 0 && (
+          <button
+            type="button"
+            onClick={handleNewChat}
+            disabled={asking}
+            className="flex h-10 shrink-0 items-center gap-2 rounded-full px-3.5 text-sm font-semibold text-foreground-soft transition-colors hover:bg-foreground/7 hover:text-foreground disabled:opacity-50"
+          >
+            <SquarePen size={16} />
+            New chat
+          </button>
+        )}
+      </header>
 
-        <h3 className="mt-2 truncate text-xl font-bold text-foreground">
-          {title}
-        </h3>
+      <div
+        ref={scrollRef}
+        onWheel={stopFollowing}
+        onTouchMove={stopFollowing}
+        onPointerDown={(event) => event.target === event.currentTarget && stopFollowing()}
+        className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6 sm:px-6"
+      >
+        <div className="mx-auto flex min-h-full max-w-3xl flex-col gap-10">
+          {!hasMaterial ? (
+            <div className="m-auto flex flex-col items-center text-center">
+              <span className="flex h-16 w-16 items-center justify-center rounded-2xl bg-marker text-ink shadow-[0_5px_0_var(--color-marker-edge)]">
+                <FileText size={28} />
+              </span>
+              <p className="mt-6 font-display text-2xl font-bold">Upload a PDF to wake up your tutor</p>
+              <p className="mt-2 max-w-sm text-foreground-soft">
+                The AI answers only from your own material, so it needs something to read first.
+              </p>
+            </div>
+          ) : chatHistory.length === 0 ? (
+            <div className="my-auto">
+              <p className="text-center font-display text-[1.6rem] font-extrabold leading-tight sm:text-4xl">What do you want to learn?</p>
+              <p className="mt-2 text-center text-foreground-soft">
+                Every answer shows the page it came from.
+              </p>
 
-        <p className="mt-2 text-sm text-muted-foreground">
-          {subtitle}
-        </p>
-      </div>
+              <div className="mt-5 grid grid-cols-1 gap-2.5 sm:mt-8 sm:grid-cols-2 sm:gap-3">
+                {STARTERS.map((starter, index) => {
+                  const Icon = starter.icon;
 
-      <div className="mt-6 max-h-96 space-y-4 overflow-y-auto rounded-xl border border-border bg-surface-muted/50 p-5">
-
-        {!hasMaterial ? (
-          <div>
-            <p className="text-sm text-foreground-soft">
-              AI becomes available after you upload study material.
-            </p>
-
-            <p className="mt-2 text-sm text-foreground">
-              Example: Explain the main concepts from my lecture.
-            </p>
-          </div>
-        ) : chatHistory.length === 0 ? (
-          <div>
-            <p className="text-sm text-foreground-soft">
-              Ask a question about this material.
-            </p>
-
-            <p className="mt-2 text-sm text-foreground">
-              Example: Explain the main concepts from my lecture.
-            </p>
-          </div>
-        ) : (
-          chatHistory.map((entry) => (
-            <div key={entry.id} className="space-y-2">
-
-              <div className="ml-auto max-w-[85%] rounded-xl rounded-br-sm bg-indigo-600 px-4 py-2.5 text-sm text-white">
-                {entry.question}
+                  return (
+                    <m.button
+                      key={starter.text}
+                      type="button"
+                      onClick={() => handleAsk(starter.text)}
+                      initial={{ opacity: 0, y: 14 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ ...BUBBLE_SPRING, delay: 0.05 * index }}
+                      className="flex items-center gap-4 rounded-2xl border border-border px-4 py-3 text-left font-medium leading-snug transition-colors hover:border-brand-400 hover:bg-hover sm:min-h-22"
+                    >
+                      <Icon size={20} className="shrink-0 text-brand-500" />
+                      {starter.text}
+                    </m.button>
+                  );
+                })}
               </div>
+            </div>
+          ) : (
+            chatHistory.map((entry) => (
+              <article key={entry.id} data-entry className="space-y-6">
+                <m.p
+                  initial={{ opacity: 0, y: 16, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  transition={BUBBLE_SPRING}
+                  className={USER_BUBBLE}
+                >
+                  {entry.question}
+                </m.p>
 
-              {entry.error ? (
-                <div className="mr-auto max-w-[85%] rounded-xl rounded-bl-sm border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-sm text-red-400">
-                  {entry.error}
-                </div>
-              ) : (
-                <div className="mr-auto max-w-[85%] rounded-xl rounded-bl-sm border border-border bg-surface px-4 py-3">
+                <div className="flex gap-4">
+                  <BotAvatar />
 
-                  <MarkdownContent content={entry.answer} />
+                  <div className="min-w-0 flex-1 pt-1.5" aria-busy={entry.streaming}>
+                    {entry.streaming && !entry.answer && <Thinking sources={entry.sources} />}
 
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-
-                    <div className="flex flex-wrap gap-2">
-                      {entry.sources?.map((source, index) => {
-                        const isActive =
-                          activeCitation?.document_id === source.document_id &&
-                          activeCitation?.page === source.page;
-
-                        return (
-                          <button
-                            key={`${entry.id}-${index}`}
-                            type="button"
-                            onClick={() => setActiveCitation(source)}
-                            disabled={!source.document_id}
-                            aria-pressed={isActive}
-                            title={`Open ${source.filename} at page ${source.page}`}
-                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition disabled:cursor-default ${
-                              isActive
-                                ? "border-indigo-500 bg-indigo-500/10 text-indigo-500"
-                                : "border-border bg-surface-muted text-muted-foreground hover:border-indigo-500/50 hover:text-indigo-500"
-                            }`}
-                          >
-                            <FileText size={12} />
-                            {source.filename} · p. {source.page}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <BookmarkButton
-                      saved={!!entry.savedId}
-                      busy={entry.saving}
-                      onToggle={() => handleToggleSave(entry)}
+                    <MarkdownContent
+                      content={entry.answer}
+                      className={`sm:text-[17px] ${entry.streaming ? "typing-cursor" : ""}`}
                     />
 
+                    {entry.sources.length > 0 && (entry.answer || !entry.error) && (
+                      <SourcePills sources={entry.sources} active={activeCitation} onOpen={setActiveCitation} />
+                    )}
+
+                    {entry.error && (
+                      <div role="alert" className={`w-fit rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-rose-700 dark:text-rose-300 ${entry.answer ? "mt-5" : ""}`}>
+                        <p className="font-medium">{entry.error}</p>
+                        <button
+                          type="button"
+                          onClick={() => handleRetry(entry)}
+                          disabled={asking}
+                          className="mt-2 flex items-center gap-1.5 font-semibold underline underline-offset-4"
+                        >
+                          <RotateCcw size={15} />
+                          Ask again
+                        </button>
+                      </div>
+                    )}
+
+                    {!entry.streaming && !entry.error && (
+                      <div className="-ml-3 mt-3 flex items-center gap-1">
+                        <CopyButton text={entry.answer} />
+                        <BookmarkButton
+                          saved={!!entry.savedId}
+                          busy={entry.saving}
+                          onToggle={() => handleToggleSave(entry)}
+                        />
+                      </div>
+                    )}
+
+                    {entry.saveError && (
+                      <p role="alert" className="mt-1 text-sm text-rose-700 dark:text-rose-300">
+                        {entry.saveError}
+                      </p>
+                    )}
                   </div>
-
-                  {entry.saveError && (
-                    <p className="mt-2 text-xs text-red-400">
-                      {entry.saveError}
-                    </p>
-                  )}
-
                 </div>
-              )}
-
-            </div>
-          ))
-        )}
-
-        {asking && (
-          <div className="mr-auto max-w-[85%] rounded-xl rounded-bl-sm border border-border bg-surface px-4 py-2.5 text-sm text-muted-foreground">
-            Thinking...
-          </div>
-        )}
-
-        <div ref={chatEndRef} />
-
+              </article>
+            ))
+          )}
+        </div>
       </div>
 
-      <textarea
-        value={question}
-        onChange={(event) =>
-          setQuestion(event.target.value)
-        }
-        onKeyDown={handleQuestionKeyDown}
-        disabled={!hasMaterial || asking}
-        rows={3}
-        placeholder="Ask StudyPilot a question..."
-        className="mt-5 w-full resize-none rounded-xl border border-border bg-page px-4 py-3 text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
-      />
+      {/* The text itself would be read out again with every new word */}
+      <p role="status" className="sr-only">
+        {asking ? "Writing an answer" : chatHistory.length > 0 ? "Answer finished" : ""}
+      </p>
 
-      <button
-        type="button"
-        onClick={handleAsk}
-        disabled={
-          !hasMaterial ||
-          asking ||
-          !question.trim()
-        }
-        className="mt-4 w-full rounded-xl bg-indigo-600 px-5 py-3 font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
-      >
-        {asking ? "Thinking..." : "Ask StudyPilot"}
-      </button>
+      <div className="shrink-0 px-3 pb-3 sm:px-6 sm:pb-4">
+        <div className="mx-auto max-w-3xl">
+          <div className="flex items-end gap-2 rounded-[1.75rem] border-2 border-border bg-surface p-1.5 transition focus-within:border-brand-400 focus-within:ring-4 focus-within:ring-brand-400/25">
+            <textarea
+              ref={inputRef}
+              value={question}
+              onChange={(event) =>
+                setQuestion(event.target.value)
+              }
+              onKeyDown={handleQuestionKeyDown}
+              disabled={!hasMaterial}
+              rows={1}
+              aria-label="Ask StudyPilot a question"
+              placeholder={hasMaterial ? "Ask about your lectures..." : "Upload a PDF to start asking"}
+              className="field-sizing-content max-h-40 min-h-11 flex-1 resize-none bg-transparent px-4 py-2.5 text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
+            />
 
-      {activeCitation && (
-        <CitationViewer
-          key={`${activeCitation.document_id}:${activeCitation.page}`}
-          citation={activeCitation}
-          onClose={closeCitation}
-        />
-      )}
+            <m.button
+              type="button"
+              onClick={() => (asking ? requestRef.current?.abort() : handleAsk())}
+              disabled={!asking && (!hasMaterial || !question.trim())}
+              whileTap={{ scale: 0.9 }}
+              aria-label={asking ? "Stop answering" : "Send question"}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary text-white transition-colors hover:bg-primary-strong disabled:cursor-not-allowed disabled:bg-foreground/10 disabled:text-muted-foreground"
+            >
+              {asking ? (
+                <Square size={15} fill="currentColor" />
+              ) : (
+                <ArrowUp size={20} strokeWidth={2.5} />
+              )}
+            </m.button>
+          </div>
 
+          <p className="mt-2.5 hidden items-center justify-center gap-1.5 text-xs text-muted-foreground lg:flex">
+            <Kbd>/</Kbd> to type, <Kbd>Enter</Kbd> to send, <Kbd>Shift</Kbd><Kbd>Enter</Kbd> for a new line
+          </p>
+        </div>
+      </div>
+
+      <AnimatePresence>
+        {activeCitation && visible && (
+          <CitationViewer
+            key="citation-viewer"
+            citation={activeCitation}
+            onClose={closeCitation}
+          />
+        )}
+      </AnimatePresence>
     </section>
   );
 }

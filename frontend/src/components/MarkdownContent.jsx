@@ -48,46 +48,42 @@ const components = {
       href={href}
       target="_blank"
       rel="noreferrer"
-      className="text-indigo-500 underline underline-offset-2 hover:text-indigo-400"
+      className="text-brand-500 underline underline-offset-2 hover:text-brand-400"
     >
       {children}
     </a>
   ),
   blockquote: ({ children }) => (
-    <blockquote className="mb-3 border-l-2 border-indigo-500/50 pl-4 italic text-foreground-soft last:mb-0">
+    <blockquote className="mb-3 border-l-2 border-brand-500/50 pl-4 italic text-foreground-soft last:mb-0">
       {children}
     </blockquote>
   ),
-  code: ({ inline, children }) =>
-    inline ? (
-      <code className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[0.85em] text-foreground">
-        {children}
-      </code>
-    ) : (
-      <code className="font-mono text-[0.85em] text-foreground">
-        {children}
-      </code>
-    ),
+  code: ({ children }) => (
+    <code className="rounded-md bg-foreground/8 px-1.5 py-0.5 font-mono text-[0.88em] text-foreground">
+      {children}
+    </code>
+  ),
+  // The block has its own background, so its code needs none
   pre: ({ children }) => (
-    <pre className="mb-3 overflow-x-auto rounded-xl bg-surface-muted p-4 last:mb-0">
+    <pre className="mb-3 overflow-x-auto rounded-xl bg-foreground/6 p-4 text-sm last:mb-0 [&_code]:bg-transparent [&_code]:p-0">
       {children}
     </pre>
   ),
   hr: () => <hr className="my-4 border-border" />,
   table: ({ children }) => (
     <div className="mb-3 overflow-x-auto last:mb-0">
-      <table className="w-full border-collapse text-sm">
+      <table className="w-full border-collapse text-base">
         {children}
       </table>
     </div>
   ),
   thead: ({ children }) => (
-    <thead className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
+    <thead className="border-b-2 border-border text-left text-sm text-foreground">
       {children}
     </thead>
   ),
   th: ({ children }) => (
-    <th className="px-3 py-2 font-medium">{children}</th>
+    <th className="px-3 py-2 font-semibold">{children}</th>
   ),
   td: ({ children }) => (
     <td className="border-b border-border px-3 py-2 text-foreground-soft">
@@ -102,7 +98,7 @@ function MarkdownContent({ content, className = "" }) {
   }
 
   return (
-    <div className={`text-sm ${className}`}>
+    <div className={`break-words text-base ${className}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={components}

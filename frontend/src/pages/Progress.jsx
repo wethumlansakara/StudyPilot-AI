@@ -1,20 +1,41 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { Target } from "lucide-react";
+import { useNavigate, useOutletContext } from "react-router-dom";
+import { m } from "framer-motion";
+import { GraduationCap, Layers, LineChart, RotateCcw, Target, Trophy, Zap } from "lucide-react";
 
 import { generateQuiz, getProgress } from "../api/api";
-import Navbar from "../components/Navbar";
-import Footer from "../components/Footer";
-import StatCard from "../components/StatCard";
+import ActivityGrid from "../components/charts/ActivityGrid";
+import BarRows from "../components/charts/BarRows";
+import TrendChart from "../components/charts/TrendChart";
+import PageBody from "../components/PageBody";
+import PageHeader from "../components/PageHeader";
+import EmptyState from "../components/EmptyState";
+import Alert from "../components/ui/Alert";
+import IconButton from "../components/ui/IconButton";
+import Meter from "../components/ui/Meter";
+import StatTiles from "../components/ui/StatTiles";
+import TactileButton from "../components/ui/TactileButton";
+import { formatDate, plural, scoreTone, TONE_BAR, TONE_TEXT } from "../components/ui/helpers";
+import { PASS_SCORE } from "../lib/studyPath";
 
-function accuracyColor(accuracy) {
-  if (accuracy >= 70) return "bg-emerald-500";
-  if (accuracy >= 40) return "bg-amber-500";
-  return "bg-red-500";
+const STAGGER = { show: { transition: { staggerChildren: 0.06 } } };
+const RISE = {
+  hidden: { opacity: 0, y: 18 },
+  show: { opacity: 1, y: 0, transition: { type: "spring", stiffness: 260, damping: 28 } },
+};
+
+const PANEL = "panel p-5 sm:p-7";
+
+function severity(accuracy) {
+  if (accuracy < 40) return "Start here";
+  if (accuracy < 70) return "Needs work";
+  // With only a few topics, strong ones can still appear in the list
+  return "Almost there";
 }
 
 function Progress() {
   const navigate = useNavigate();
+  const { activityDates } = useOutletContext();
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -77,264 +98,217 @@ function Progress() {
     }
   }
 
-  function formatDate(value) {
-    if (!value) {
-      return "";
-    }
+  function renderBody() {
+    const { overview, recent_attempts: attempts, subject_breakdown: subjects } = data;
+    const weakTopics = data.weak_topics.filter((topic) => Number(topic.accuracy_percent) < 80);
+    const graded = attempts.filter((attempt) => attempt.score_percent !== null).reverse();
+    const knownCards = Number(overview.total_known_flashcards);
+    const totalCards = Number(overview.total_flashcards);
 
-    return new Date(value).toLocaleDateString();
+    return (
+      <m.div variants={STAGGER} initial="hidden" animate="show" className="space-y-5">
+        <m.div variants={RISE}>
+          <StatTiles
+            items={[
+              {
+                label: "Average score",
+                icon: Target,
+                value: overview.average_score_percent === null ? null : Number(overview.average_score_percent),
+                suffix: "%",
+                caption: "Across graded quizzes",
+              },
+              { label: "Quiz attempts", icon: RotateCcw, value: Number(overview.total_quiz_attempts), caption: `On ${overview.total_quizzes} quizzes` },
+              { label: "Exams", icon: GraduationCap, value: Number(overview.total_exams), caption: "Created so far" },
+              {
+                label: "Cards known",
+                icon: Layers,
+                value: knownCards,
+                caption: totalCards ? `Of ${totalCards.toLocaleString()} flashcards` : "No flashcards yet",
+              },
+            ]}
+          />
+        </m.div>
+
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <m.section variants={RISE} className={`${PANEL} min-w-0 lg:col-span-7`}>
+            <h2 className="mb-4 text-xl font-bold">Your last {graded.length > 1 ? `${graded.length} scores` : "score"}</h2>
+            {graded.length > 0 ? (
+              <TrendChart
+                label="Quiz scores over time"
+                target={PASS_SCORE}
+                targetLabel={`Pass ${PASS_SCORE}`}
+                points={graded.map((attempt) => ({
+                  key: attempt.id,
+                  value: Number(attempt.score_percent),
+                  title: attempt.quiz_title,
+                  detail: formatDate(attempt.created_at, true),
+                }))}
+              />
+            ) : (
+              <p className="flex items-center gap-4 py-10 text-foreground-soft">
+                <LineChart size={36} strokeWidth={1.6} className="shrink-0 text-brand-500" />
+                Take a quiz and your scores will be drawn here.
+              </p>
+            )}
+          </m.section>
+
+          <m.section variants={RISE} className={`${PANEL} lg:col-span-5`}>
+            <h2 className="mb-4 text-xl font-bold">Study days</h2>
+            <ActivityGrid dates={activityDates} />
+          </m.section>
+        </div>
+
+        <m.section variants={RISE} className="pt-5">
+          <h2 className="text-2xl font-bold">Work on these next</h2>
+          <p className="mt-1 text-foreground-soft">Your lowest-scoring topics. Each drill is five questions.</p>
+
+          {practiceError && <Alert className="mt-4">{practiceError}</Alert>}
+
+          {weakTopics.length === 0 ? (
+            <div className="mt-5">
+              <EmptyState
+                icon={Trophy}
+                title={attempts.length > 0 ? "No weak topics right now" : "No weak topics yet"}
+                description={
+                  attempts.length > 0
+                    ? "Every topic you've been tested on is at 80% or better."
+                    : "Take a quiz and the topics worth drilling will appear here."
+                }
+                actionLabel="Go to subjects"
+                onAction={() => navigate("/subjects")}
+              />
+            </div>
+          ) : (
+            <ul className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {weakTopics.map((topic) => {
+                const key = `${topic.subject_id}:${topic.topic}`;
+                const isPracticing = practicingKey === key;
+                const accuracy = Number(topic.accuracy_percent);
+                const tone = scoreTone(accuracy);
+
+                return (
+                  <li key={key} className="panel flex flex-col p-5">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <p className={`font-display text-4xl font-bold tabular-nums ${TONE_TEXT[tone]}`}>{Math.round(accuracy)}%</p>
+                      <p className={`font-semibold ${TONE_TEXT[tone]}`}>{severity(accuracy)}</p>
+                    </div>
+                    <Meter value={accuracy} tone={TONE_BAR[tone]} className="mt-3" />
+
+                    <h3 className="mt-4 break-words text-lg font-bold leading-snug">{topic.topic}</h3>
+                    <p className="mb-5 mt-1 text-[15px] text-foreground-soft">
+                      {topic.total_correct} of {topic.total_answered} correct
+                      {topic.subject_name ? ` in ${topic.subject_name}` : ""}
+                    </p>
+
+                    <TactileButton
+                      icon={Zap}
+                      size="sm"
+                      fullWidth
+                      loading={isPracticing}
+                      disabled={practicingKey !== null}
+                      onClick={() => handlePracticeTopic(topic)}
+                      className="mt-auto"
+                    >
+                      {isPracticing ? "Writing questions..." : "Practice topic"}
+                    </TactileButton>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </m.section>
+
+        <div className="grid grid-cols-1 items-start gap-5 pt-5 lg:grid-cols-2">
+          <m.section variants={RISE} className={`${PANEL} min-w-0`}>
+            <h2 className="text-xl font-bold">Mastery by subject</h2>
+            <p className="mb-4 mt-1 text-foreground-soft">
+              Average quiz score, weakest first. The line marks the {PASS_SCORE}% pass score.
+            </p>
+
+            {subjects.length === 0 ? (
+              <p className="py-4 text-foreground-soft">No graded quizzes yet.</p>
+            ) : (
+              <BarRows
+                label="Average quiz score by subject"
+                max={100}
+                target={PASS_SCORE}
+                rows={subjects.map((subject) => {
+                  const value = Number(subject.average_score_percent);
+
+                  return {
+                    key: subject.subject_id,
+                    label: subject.subject_name,
+                    detail: plural(subject.quizzes_taken, "attempt"),
+                    value,
+                    display: `${Math.round(value)}%`,
+                    to: `/subjects/${subject.subject_id}`,
+                    bar: TONE_BAR[scoreTone(value)],
+                  };
+                })}
+              />
+            )}
+          </m.section>
+
+          <m.section variants={RISE} className={`${PANEL} min-w-0`}>
+            <h2 className="text-xl font-bold">Recent attempts</h2>
+
+            {attempts.length === 0 ? (
+              <p className="py-4 text-foreground-soft">No attempts yet.</p>
+            ) : (
+              <ul className="mt-2 divide-y divide-border">
+                {attempts.map((attempt) => {
+                  const value = attempt.score_percent !== null ? Number(attempt.score_percent) : null;
+
+                  return (
+                    <li key={attempt.id} className="flex items-center gap-4 py-3">
+                      <span className={`w-14 shrink-0 font-display text-xl font-bold tabular-nums ${TONE_TEXT[scoreTone(value)]}`}>
+                        {value !== null ? `${Math.round(value)}%` : "—"}
+                      </span>
+
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-semibold">{attempt.quiz_title}</p>
+                        <p className="truncate text-sm text-muted-foreground">
+                          {attempt.is_exam ? "Exam in " : ""}
+                          {attempt.subject_name}, {formatDate(attempt.created_at, true)}
+                          {value === null && ", not graded"}
+                        </p>
+                      </div>
+
+                      <IconButton
+                        icon={RotateCcw}
+                        label={`Retake ${attempt.quiz_title}`}
+                        onClick={() => navigate(`/subjects/${attempt.subject_id}/quizzes/${attempt.quiz_id}`)}
+                      />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </m.section>
+        </div>
+      </m.div>
+    );
   }
 
-  const overview = data?.overview;
-
   return (
-    <div className="min-h-screen bg-page text-foreground">
-      <Navbar />
+    <div>
+      <PageHeader
+        title="Progress"
+        description="How your quizzes and flashcards are going, across every subject."
+      />
 
-      {/* Main */}
-      <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
-
+      <PageBody>
         {loading ? (
-          <p className="text-foreground-soft">
-            Loading your progress...
-          </p>
-        ) : error ? (
-          <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-red-400">
-            {error}
+          <div className="space-y-5" aria-busy="true">
+            <div className="skeleton h-32" />
+            <div className="skeleton h-80" />
           </div>
+        ) : error ? (
+          <Alert>{error}</Alert>
         ) : (
-          <>
-
-            <p className="text-sm font-semibold uppercase tracking-widest text-indigo-500">
-              Progress
-            </p>
-
-            <h2 className="mt-2 text-3xl font-bold">
-              Your Study Progress
-            </h2>
-
-            <p className="mt-2 text-foreground-soft">
-              Quiz performance and flashcard mastery across every subject.
-            </p>
-
-            {/* Stat Cards */}
-            <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <StatCard
-                label="Average Quiz Score"
-                value={
-                  overview.average_score_percent !== null
-                    ? `${overview.average_score_percent}%`
-                    : "—"
-                }
-              />
-              <StatCard label="Quiz Attempts" value={overview.total_quiz_attempts} />
-              <StatCard label="Exams Generated" value={overview.total_exams} />
-              <StatCard
-                label="Flashcards Known"
-                value={`${overview.total_known_flashcards}/${overview.total_flashcards}`}
-              />
-            </div>
-
-            <div className="mt-10 grid gap-6 lg:grid-cols-2">
-
-              {/* Weak Topics */}
-              <section className="rounded-2xl border border-border bg-surface p-6">
-
-                <h3 className="text-xl font-bold">
-                  Weak Areas
-                </h3>
-
-                <p className="mt-2 text-sm text-muted-foreground">
-                  Topics with the lowest accuracy across your graded quiz answers. Practise one to drill it with a quick 5-question quiz.
-                </p>
-
-                {practiceError && (
-                  <div className="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-                    {practiceError}
-                  </div>
-                )}
-
-                {data.weak_topics.length === 0 ? (
-                  <div className="mt-6 rounded-xl border border-border bg-surface-muted/50 px-5 py-8 text-center text-sm text-muted-foreground">
-                    Take some quizzes to see your weak areas here.
-                  </div>
-                ) : (
-                  <div className="mt-6 space-y-5">
-                    {data.weak_topics.map((topic) => {
-                      const key = `${topic.subject_id}:${topic.topic}`;
-                      const isPracticing = practicingKey === key;
-
-                      return (
-                        <div key={key}>
-
-                          <div className="flex items-start justify-between gap-3 text-sm">
-
-                            <div className="min-w-0">
-                              <p className="font-medium text-foreground">
-                                {topic.topic}
-                              </p>
-
-                              <p className="mt-0.5 text-xs text-muted-foreground">
-                                {topic.subject_name} · {topic.accuracy_percent}% ({topic.total_correct}/{topic.total_answered})
-                              </p>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => handlePracticeTopic(topic)}
-                              disabled={practicingKey !== null}
-                              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-1.5 text-xs font-semibold text-indigo-500 transition hover:bg-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                              <Target size={14} />
-                              {isPracticing ? "Generating..." : "Practice Topic"}
-                            </button>
-
-                          </div>
-
-                          <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface-muted">
-                            <div
-                              className={`h-full rounded-full ${accuracyColor(topic.accuracy_percent)}`}
-                              style={{ width: `${topic.accuracy_percent}%` }}
-                            />
-                          </div>
-
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-              </section>
-
-              {/* Subject Breakdown */}
-              <section className="rounded-2xl border border-border bg-surface p-6">
-
-                <h3 className="text-xl font-bold">
-                  Score by Subject
-                </h3>
-
-                <p className="mt-2 text-sm text-muted-foreground">
-                  Average quiz score per subject, weakest first.
-                </p>
-
-                {data.subject_breakdown.length === 0 ? (
-                  <div className="mt-6 rounded-xl border border-border bg-surface-muted/50 px-5 py-8 text-center text-sm text-muted-foreground">
-                    No graded quizzes yet.
-                  </div>
-                ) : (
-                  <div className="mt-6 space-y-3">
-                    {data.subject_breakdown.map((subject) => (
-                      <button
-                        type="button"
-                        key={subject.subject_id}
-                        onClick={() =>
-                          navigate(`/subjects/${subject.subject_id}`)
-                        }
-                        className="flex w-full items-center justify-between rounded-xl border border-border bg-surface-muted/50 px-4 py-3 text-left transition hover:border-indigo-500/40"
-                      >
-                        <div>
-                          <p className="font-medium text-foreground">
-                            {subject.subject_name}
-                          </p>
-
-                          <p className="text-xs text-muted-foreground">
-                            {subject.quizzes_taken} quiz attempt(s)
-                          </p>
-                        </div>
-
-                        <span className="text-lg font-bold text-indigo-500">
-                          {subject.average_score_percent}%
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-              </section>
-
-            </div>
-
-            {/* Recent Attempts */}
-            <div className="mt-10">
-
-              <h3 className="text-xl font-bold">
-                Recent Quiz Attempts
-              </h3>
-
-              {data.recent_attempts.length === 0 ? (
-                <div className="mt-4 rounded-xl border border-border bg-surface-muted/50 px-5 py-8 text-center text-sm text-muted-foreground">
-                  No quiz attempts yet.
-                </div>
-              ) : (
-                <div className="mt-4 overflow-x-auto rounded-2xl border border-border bg-surface">
-                  <table className="w-full min-w-[640px] text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
-                        <th className="px-5 py-3 font-medium">Quiz</th>
-                        <th className="px-5 py-3 font-medium">Subject</th>
-                        <th className="px-5 py-3 font-medium">Score</th>
-                        <th className="px-5 py-3 font-medium">Date</th>
-                        <th className="px-5 py-3 font-medium"></th>
-                      </tr>
-                    </thead>
-
-                    <tbody>
-                      {data.recent_attempts.map((attempt) => (
-                        <tr
-                          key={attempt.id}
-                          className="border-b border-border last:border-0"
-                        >
-                          <td className="px-5 py-3 font-medium text-foreground">
-                            {attempt.quiz_title}
-                            {attempt.is_exam && (
-                              <span className="ml-2 rounded-full bg-indigo-600/10 px-2 py-0.5 text-xs font-semibold text-indigo-500">
-                                EXAM
-                              </span>
-                            )}
-                          </td>
-
-                          <td className="px-5 py-3 text-foreground-soft">
-                            {attempt.subject_name}
-                          </td>
-
-                          <td className="px-5 py-3 text-foreground-soft">
-                            {attempt.score_percent !== null
-                              ? `${attempt.score_percent}%`
-                              : "Ungraded"}
-                          </td>
-
-                          <td className="px-5 py-3 text-foreground-soft">
-                            {formatDate(attempt.created_at)}
-                          </td>
-
-                          <td className="px-5 py-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                navigate(
-                                  `/subjects/${attempt.subject_id}/quizzes/${attempt.quiz_id}`
-                                )
-                              }
-                              className="rounded-lg border border-border px-3 py-1.5 text-xs text-foreground-soft transition hover:bg-hover"
-                            >
-                              Retake
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-            </div>
-
-          </>
+          renderBody()
         )}
-
-      </main>
-
-      <Footer />
+      </PageBody>
     </div>
   );
 }

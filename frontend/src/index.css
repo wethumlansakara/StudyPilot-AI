@@ -1,26 +1,70 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* ============================================================
+   StudyPilot design system: a study workspace.
+   The learning path is the one loud thing. Blue means done, the
+   yellow highlighter means "you are here", everything else is quiet.
+   Content is laid out in open rows, not boxes.
+   ============================================================ */
+
 :root {
-  --color-page: #f8fafc;
+  --color-page: #ffffff;
   --color-surface: #ffffff;
-  --color-surface-muted: #f1f5f9;
-  --color-hover: #f1f5f9;
-  --color-border: #e2e8f0;
-  --color-foreground: #0f172a;
-  --color-foreground-soft: #475569;
-  --color-muted-foreground: #64748b;
+  --color-surface-muted: #eff4fd;
+  --color-hover: #f1f6ff;
+  --color-border: #d9e2f2;
+  --color-foreground: #0c1b3d;
+  --color-foreground-soft: #40506f;
+  --color-muted-foreground: #5d6c8a;
+
+  /* Brand blue as text and lines; lighter in dark mode */
+  --brand-text: #2257f0;
+
+  --color-rail: #f3f6fd;
+  --color-step: #dfe7f6;
+  --color-step-edge: #c3d0ea;
+
+  --overlay-shadow: 0 2px 6px rgb(12 27 61 / 0.08), 0 24px 60px -12px rgb(12 27 61 / 0.28);
+
+  --panel-shadow: 0 1px 2px rgb(12 27 61 / 0.05), 0 14px 30px -22px rgb(12 27 61 / 0.3);
+
+  --sidebar-width: 17rem;
+
+  /* Citation viewer: on desktop the page reflows into the left
+     side so the chat and the PDF sit side by side. */
+  --citation-viewer-width: min(50vw, 760px);
 }
 
 .dark {
-  --color-page: #020617;
-  --color-surface: #0f172a;
-  --color-surface-muted: #1e293b;
-  --color-hover: #1e293b;
-  --color-border: #1e293b;
-  --color-foreground: #f8fafc;
-  --color-foreground-soft: #cbd5e1;
-  --color-muted-foreground: #94a3b8;
+  --color-page: #0b142b;
+  --color-surface: #111d3b;
+  --color-surface-muted: #18264a;
+  --color-hover: #142247;
+  --color-border: #24345c;
+  --color-foreground: #f0f5ff;
+  --color-foreground-soft: #bccae6;
+  --color-muted-foreground: #8fa0c4;
+
+  --brand-text: #82aaff;
+
+  --color-rail: #080f22;
+  --color-step: #25355d;
+  --color-step-edge: #17233f;
+
+  --overlay-shadow: 0 2px 6px rgb(0 0 0 / 0.4), 0 24px 60px -12px rgb(0 0 0 / 0.7);
+  --panel-shadow: inset 0 1px 0 rgb(160 185 255 / 0.1), 0 14px 30px -20px rgb(0 0 0 / 0.8);
+}
+
+/* Signed in, the page steps back a shade so panels of work stand on it */
+.workspace {
+  --color-page: #f4f6fc;
+  --color-rail: #ffffff;
+}
+
+.dark .workspace {
+  --color-page: #080f22;
+  --color-rail: #0b142b;
 }
 
 @theme inline {
@@ -32,21 +76,338 @@
   --color-foreground: var(--color-foreground);
   --color-foreground-soft: var(--color-foreground-soft);
   --color-muted-foreground: var(--color-muted-foreground);
+  --color-brand-500: var(--brand-text);
+  --color-rail: var(--color-rail);
+  --color-step: var(--color-step);
+  --color-step-edge: var(--color-step-edge);
+}
+
+@theme {
+  /* Solid fill behind white text, same in both themes */
+  --color-primary: #2257f0;
+  --color-primary-strong: #1a45c8;
+  --color-primary-edge: #1638a3;
+  --color-marker-edge: #d1a400;
+  --color-brand-300: #a9c5ff;
+  --color-brand-400: #6f9dff;
+  --color-brand-600: #1a45c8;
+  --color-marker: #ffdd4a;
+  --color-ink: #0c1b3d;
+  --color-night: #081029;
+
+  --font-sans: "Figtree", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Gabarito", "Figtree", ui-sans-serif, system-ui, sans-serif;
+}
+
+/* Menus and dialogs: the only raised surfaces */
+@utility overlay {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--overlay-shadow);
+}
+
+/* A sheet that holds one piece of work: crisp, solid, barely lifted */
+@utility panel {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 1.25rem;
+  box-shadow: var(--panel-shadow);
+}
+
+/* A panel that opens something. --accent tints its edge on hover. */
+@utility panel-link {
+  transition: translate 0.2s cubic-bezier(0.2, 1.4, 0.4, 1), border-color 0.2s, box-shadow 0.2s;
+
+  &:hover,
+  &:focus-within {
+    translate: 0 -3px;
+    border-color: var(--accent, var(--color-brand-400));
+    box-shadow: 0 22px 36px -24px color-mix(in srgb, var(--accent, #2257f0) 75%, transparent);
+  }
+}
+
+/* A row of chips that scrolls sideways on narrow screens */
+@utility chip-row {
+  display: flex;
+  gap: 0.5rem;
+  overflow-x: auto;
+  margin: -0.375rem;
+  padding: 0.375rem;
+  scrollbar-width: none;
+}
+
+/* Highlighter stroke behind a word */
+@utility marker {
+  color: var(--color-ink);
+  background: linear-gradient(var(--color-marker), var(--color-marker)) no-repeat 0 62% / 100% 76%;
+  border-radius: 0.14em;
+  padding: 0 0.14em;
+  margin: 0 -0.07em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  animation: marker-sweep 0.8s 0.45s cubic-bezier(0.3, 0.7, 0.2, 1) backwards;
+}
+
+@keyframes marker-sweep {
+  from {
+    background-size: 0% 76%;
+    color: inherit;
+  }
+}
+
+/* Words of the headline tip up into place. They wait for the intro. */
+@utility rise {
+  display: inline-block;
+  transform-origin: 50% 100%;
+  animation: rise 0.8s cubic-bezier(0.16, 1.1, 0.3, 1) backwards;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: perspective(700px) translateY(0.6em) rotateX(-70deg);
+  }
+}
+
+html[data-intro] :is(.rise, .marker) {
+  animation-play-state: paused;
+}
+
+/* Landing backdrop: a plain gradient until the drawn scene replaces it */
+@utility hero-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+
+  &:not([data-drawn]) {
+    background:
+      radial-gradient(50% 60% at 10% 25%, rgb(34 87 240 / 0.25), transparent),
+      radial-gradient(45% 60% at 92% 40%, rgb(111 157 255 / 0.3), transparent);
+  }
+}
+
+/* The cursor at the end of an answer that is still being written: after
+   the last word, inside the last block, list item or code line */
+@utility typing-cursor {
+  & > :last-child:not(ul, ol, pre, div)::after,
+  & > :is(ul, ol):last-child > li:last-child::after,
+  & > pre:last-child > code::after {
+    content: "";
+    display: inline-block;
+    width: 0.5em;
+    height: 1.1em;
+    margin-left: 0.2em;
+    border-radius: 2px;
+    background: var(--color-brand-500);
+    vertical-align: -0.2em;
+    animation: typing-cursor 1s steps(2, jump-none) infinite;
+  }
+}
+
+@keyframes typing-cursor {
+  to {
+    opacity: 0;
+  }
+}
+
+@property --glow-angle {
+  syntax: "<angle>";
+  inherits: true;
+  initial-value: 0deg;
+}
+
+/* Light running round the edge of the main button, and its halo */
+@utility glow-button {
+  position: relative;
+  isolation: isolate;
+  display: inline-block;
+  padding: 3px 3px 7px;
+  border-radius: 1.2rem;
+  animation: glow-turn 3.6s linear infinite;
+
+  &::before,
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: conic-gradient(
+      from var(--glow-angle),
+      #2257f0,
+      #6f9dff 18%,
+      #ffffff 25%,
+      #ffdd4a 32%,
+      #2257f0 50%,
+      #6f9dff 68%,
+      #ffffff 75%,
+      #ffdd4a 82%,
+      #2257f0
+    );
+  }
+
+  &::after {
+    z-index: -2;
+    filter: blur(16px);
+    opacity: 0.45;
+    transition: opacity 0.25s, scale 0.25s;
+  }
+
+  &:hover::after {
+    scale: 1.08 1.25;
+    opacity: 0.9;
+  }
+
+  & svg {
+    transition: translate 0.25s cubic-bezier(0.2, 1.6, 0.35, 1);
+  }
+
+  &:hover svg {
+    translate: 5px 0;
+  }
+}
+
+@keyframes glow-turn {
+  to {
+    --glow-angle: 360deg;
+  }
+}
+
+/* The landing showcase. The scene hangs off a single point, so it can be
+   scaled to the screen and keep its proportions. */
+@utility showcase-scene {
+  position: relative;
+  width: 1px;
+  height: 1px;
+  perspective: 1300px;
+}
+
+@utility showcase-glow {
+  position: absolute;
+  inset: -20%;
+  background: radial-gradient(40% 50% at 68% 50%, rgb(34 87 240 / 0.6), transparent);
+}
+
+@utility showcase-glow-bright {
+  background: radial-gradient(32% 40% at 68% 55%, rgb(111 157 255 / 0.4), transparent);
+}
+
+@utility skeleton {
+  border-radius: 0.75rem;
+  background-color: var(--color-surface-muted);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@utility preserve-3d {
+  transform-style: preserve-3d;
+}
+
+html {
+  color-scheme: light;
+  scroll-padding-top: 5rem;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+/* Nothing scrolls behind a dialog, and nothing shifts either */
+html:has([aria-modal="true"]) {
+  overflow: hidden;
+  scrollbar-gutter: stable;
 }
 
 body {
+  min-height: 100vh;
   background-color: var(--color-page);
   color: var(--color-foreground);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Citation viewer: on desktop the page reflows into the left side
-   so the chat and the PDF sit side by side. */
-:root {
-  --citation-viewer-width: min(50vw, 760px);
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+  letter-spacing: -0.015em;
+  text-wrap: balance;
 }
 
+::selection {
+  background: var(--color-marker);
+  color: var(--color-ink);
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-brand-400);
+  outline-offset: 2px;
+}
+
+/* Citation viewer (desktop): page reflows left of the panel */
 @media (min-width: 1024px) {
+  body {
+    transition: padding-right 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
   body.citation-viewer-open {
     padding-right: var(--citation-viewer-width);
+    --sidebar-width: 4.5rem;
+  }
+
+  /* Half-width page: the sidebar collapses to icons */
+  .app-sidebar,
+  .app-content {
+    transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1), padding 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  body.citation-viewer-open .rail-label,
+  body.citation-viewer-open .logo-word {
+    display: none;
+  }
+
+  body.citation-viewer-open .rail-footer {
+    flex-direction: column;
+  }
+
+  /* AI Tutor page: give the chat the whole half, drop the sidebar */
+  body.citation-viewer-open .ai-tutor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  body.citation-viewer-open .ai-tutor-sidebar {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body {
+    transition: none;
+  }
+
+  .marker,
+  .rise,
+  .typing-cursor *::after,
+  .glow-button,
+  .skeleton {
+    animation: none;
+  }
+
+  .app-sidebar,
+  .app-content,
+  .panel-link {
+    transition: none;
+  }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }

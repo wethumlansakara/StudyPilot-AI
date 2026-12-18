@@ -1,149 +1,143 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { Bot, FileText, Search, Upload } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
+import { useNavigate, useOutletContext } from "react-router-dom";
+import { AnimatePresence } from "framer-motion";
+import { FileText } from "lucide-react";
 
 import {
   deleteDocument,
-  getDocuments,
-  getSubjects,
   uploadPdf,
 } from "../api/api";
-import Navbar from "../components/Navbar";
+import { refreshStudyData } from "../api/queries";
+import CitationViewer from "../components/CitationViewer";
+import DocumentRow from "../components/DocumentRow";
 import EmptyState from "../components/EmptyState";
+import PageBody from "../components/PageBody";
+import PageHeader from "../components/PageHeader";
+import Alert from "../components/ui/Alert";
+import FilterPill from "../components/ui/FilterPill";
+import PdfDropzone from "../components/ui/PdfDropzone";
+import SearchField from "../components/ui/SearchField";
+import Segmented from "../components/ui/Segmented";
+import Select from "../components/ui/Select";
+import { plural, subjectAccent } from "../components/ui/helpers";
+import { confirmAction } from "../lib/confirm";
+
+// Filter value for PDFs that aren't in any subject
+const NO_SUBJECT = "none";
+
+const SORTS = [
+  { value: "recent", label: "Newest" },
+  { value: "name", label: "A to Z" },
+  { value: "pages", label: "Longest" },
+];
+
+const COMPARE = {
+  recent: (a, b) => new Date(b.created_at) - new Date(a.created_at),
+  name: (a, b) => a.filename.localeCompare(b.filename, undefined, { numeric: true }),
+  pages: (a, b) => (b.total_pages || 0) - (a.total_pages || 0),
+};
 
 function Materials() {
   const navigate = useNavigate();
-  const fileInputRef = useRef(null);
 
-  const [documents, setDocuments] = useState([]);
-  const [subjects, setSubjects] = useState([]);
+  const { documents, subjects, loading, error: loadError } = useOutletContext();
 
   const [search, setSearch] = useState("");
   const [subjectFilter, setSubjectFilter] = useState("all");
   const [sortBy, setSortBy] = useState("recent");
 
   const [uploadSubjectId, setUploadSubjectId] = useState("");
-  const [selectedFile, setSelectedFile] = useState(null);
-
-  const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+
   const [deletingId, setDeletingId] = useState(null);
 
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
+  // PDF open in the side viewer, shaped like an AI citation
+  const [viewing, setViewing] = useState(null);
 
-  async function loadMaterials() {
-    try {
-      setError("");
+  const [actionError, setError] = useState("");
+  const error = actionError || loadError?.message;
 
-      const [documentsData, subjectsData] = await Promise.all([
-        getDocuments(),
-        getSubjects(),
-      ]);
-
-      setDocuments(documentsData.documents || []);
-      setSubjects(subjectsData.subjects || []);
-    } catch (err) {
-      setError(
-        err.message || "Could not load study materials."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    loadMaterials();
+  const closeViewer = useCallback(() => {
+    setViewing(null);
   }, []);
 
-  const subjectNameById = useMemo(() => {
-    const map = {};
+  const subjectNameById = useMemo(
+    () => Object.fromEntries(subjects.map((subject) => [subject.id, subject.name])),
+    [subjects]
+  );
 
-    for (const subject of subjects) {
-      map[subject.id] = subject.name;
+  // Subjects that actually hold PDFs, with counts, for the pills
+  const subjectPills = useMemo(() => {
+    const counts = new Map();
+
+    for (const doc of documents) {
+      if (doc.subject_id) {
+        counts.set(doc.subject_id, (counts.get(doc.subject_id) || 0) + 1);
+      }
     }
 
-    return map;
-  }, [subjects]);
+    return subjects
+      .filter((subject) => counts.has(subject.id))
+      .map((subject) => ({ id: subject.id, name: subject.name, count: counts.get(subject.id) }));
+  }, [documents, subjects]);
+
+  const uncategorizedCount = documents.filter((doc) => !doc.subject_id).length;
 
   const visibleDocuments = useMemo(() => {
-    let result = [...documents];
+    const query = search.trim().toLowerCase();
 
-    if (subjectFilter !== "all") {
-      result = result.filter(
-        (doc) => String(doc.subject_id) === subjectFilter
-      );
-    }
-
-    if (search.trim()) {
-      const query = search.trim().toLowerCase();
-
-      result = result.filter((doc) =>
-        doc.filename.toLowerCase().includes(query)
-      );
-    }
-
-    if (sortBy === "name") {
-      result.sort((a, b) => a.filename.localeCompare(b.filename));
-    } else {
-      result.sort(
-        (a, b) => new Date(b.created_at) - new Date(a.created_at)
-      );
-    }
-
-    return result;
+    return documents
+      .filter(
+        (doc) =>
+          subjectFilter === "all" ||
+          (subjectFilter === NO_SUBJECT ? !doc.subject_id : String(doc.subject_id) === subjectFilter)
+      )
+      .filter((doc) => !query || doc.filename.toLowerCase().includes(query))
+      .sort(COMPARE[sortBy]);
   }, [documents, subjectFilter, search, sortBy]);
 
-  async function handleUpload() {
-    if (!selectedFile) {
-      setError("Please choose a PDF first.");
-      return;
-    }
-
+  // Called by the dropzone; resolves true when the upload worked
+  async function handleUpload(file) {
     try {
       setUploading(true);
       setError("");
-      setSuccess("");
 
-      const result = await uploadPdf(
-        selectedFile,
-        uploadSubjectId || null
-      );
+      await uploadPdf(file, uploadSubjectId || null);
 
-      setSuccess(`${result.filename} uploaded successfully.`);
-      setSelectedFile(null);
+      await refreshStudyData();
 
-      if (fileInputRef.current) {
-        fileInputRef.current.value = "";
-      }
-
-      await loadMaterials();
+      return true;
     } catch (err) {
       setError(err.message || "Could not upload PDF.");
+
+      return false;
     } finally {
       setUploading(false);
     }
   }
 
-  async function handleDelete(documentId, filename) {
-    const confirmed = window.confirm(`Delete "${filename}"?`);
+  async function handleDelete(doc) {
+    const confirmed = await confirmAction({
+      title: "Delete this PDF?",
+      text: `"${doc.filename}" will be removed, and the AI tutor can no longer read it.`,
+      action: "Delete PDF",
+    });
 
     if (!confirmed) {
       return;
     }
 
     try {
-      setDeletingId(documentId);
+      setDeletingId(doc.id);
       setError("");
-      setSuccess("");
 
-      await deleteDocument(documentId);
+      await deleteDocument(doc.id);
 
-      setDocuments((current) =>
-        current.filter((doc) => doc.id !== documentId)
-      );
+      if (viewing?.document_id === doc.id) {
+        setViewing(null);
+      }
 
-      setSuccess(`${filename} deleted successfully.`);
+      await refreshStudyData();
     } catch (err) {
       setError(err.message || "Could not delete document.");
     } finally {
@@ -151,231 +145,134 @@ function Materials() {
     }
   }
 
-  function formatDate(value) {
-    if (!value) return "";
-    return new Date(value).toLocaleDateString();
+  function resetFilters() {
+    setSearch("");
+    setSubjectFilter("all");
   }
 
   return (
-    <div className="min-h-screen bg-page text-foreground">
-      <Navbar />
+    <div>
+      <PageHeader
+        title="Materials"
+        description="Every lecture PDF you've uploaded, across every subject."
+      />
 
-      <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6">
+      <PageBody>
+        {error && <Alert className="mb-6">{error}</Alert>}
 
-        <p className="text-sm font-semibold uppercase tracking-widest text-indigo-500">
-          Study Materials
-        </p>
-
-        <h2 className="mt-2 text-3xl font-bold">
-          Your uploaded PDFs
-        </h2>
-
-        <p className="mt-2 text-foreground-soft">
-          Every lecture PDF you've uploaded, across every subject.
-        </p>
-
-        {error && (
-          <div className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-            {error}
-          </div>
-        )}
-
-        {success && (
-          <div className="mt-6 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-400">
-            {success}
-          </div>
-        )}
-
-        {/* Upload */}
-        <div className="mt-8 rounded-2xl border border-border bg-surface p-6">
-
-          <h3 className="text-lg font-semibold">
-            Upload a material
-          </h3>
-
-          <p className="mt-1 text-sm text-muted-foreground">
-            A subject is optional — you can organize materials later.
-          </p>
-
-          <div className="mt-4 flex flex-col gap-3 sm:flex-row">
-
-            <select
-              value={uploadSubjectId}
-              onChange={(event) =>
-                setUploadSubjectId(event.target.value)
-              }
-              disabled={uploading}
-              className="rounded-xl border border-border bg-page px-4 py-3 text-sm text-foreground outline-none disabled:opacity-50 sm:w-64"
-            >
-              <option value="">
-                No subject (uncategorized)
+        <PdfDropzone compact onUpload={handleUpload} idleHint="Text is extracted and indexed, so the AI can cite the page.">
+          <Select
+            aria-label="Subject for this upload"
+            value={uploadSubjectId}
+            onChange={(event) => setUploadSubjectId(event.target.value)}
+            disabled={uploading}
+            className="sm:w-80"
+          >
+            <option value="">No subject yet</option>
+            {subjects.map((subject) => (
+              <option key={subject.id} value={subject.id}>
+                Add to {subject.name}
               </option>
+            ))}
+          </Select>
+        </PdfDropzone>
 
-              {subjects.map((subject) => (
-                <option key={subject.id} value={subject.id}>
-                  {subject.name}
-                </option>
-              ))}
-            </select>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,application/pdf"
-              onChange={(event) =>
-                setSelectedFile(event.target.files?.[0] || null)
-              }
-              disabled={uploading}
-              className="flex-1 rounded-xl border border-border bg-page px-3 py-2.5 text-sm text-foreground-soft file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-600 file:px-4 file:py-2 file:text-sm file:font-semibold file:text-white disabled:opacity-50"
-            />
-
-            <button
-              type="button"
-              onClick={handleUpload}
-              disabled={uploading || !selectedFile}
-              className="flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Upload size={16} />
-              {uploading ? "Uploading..." : "Upload"}
-            </button>
-
-          </div>
-        </div>
-
-        {/* Filters */}
         {documents.length > 0 && (
-          <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center">
-
-            <div className="relative flex-1">
-              <Search
-                size={16}
-                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-              />
-              <input
-                type="text"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search materials..."
-                className="w-full rounded-xl border border-border bg-surface py-2.5 pl-9 pr-4 text-sm text-foreground outline-none placeholder:text-muted-foreground"
-              />
+          <div className="mt-10 space-y-4">
+            <div className="flex flex-col gap-3 md:flex-row md:items-center">
+              <SearchField value={search} onChange={setSearch} label="Search PDFs by name" className="flex-1" />
+              <Segmented label="Sort PDFs" options={SORTS} value={sortBy} onChange={setSortBy} className="shrink-0" />
             </div>
 
-            <select
-              value={subjectFilter}
-              onChange={(event) => setSubjectFilter(event.target.value)}
-              className="rounded-xl border border-border bg-surface px-4 py-2.5 text-sm text-foreground outline-none"
-            >
-              <option value="all">All subjects</option>
-              {subjects.map((subject) => (
-                <option key={subject.id} value={String(subject.id)}>
+            <div role="group" aria-label="Filter by subject" className="chip-row">
+              <FilterPill
+                layoutId="materials-subject-pill"
+                active={subjectFilter === "all"}
+                onClick={() => setSubjectFilter("all")}
+                count={documents.length}
+              >
+                All
+              </FilterPill>
+
+              {subjectPills.map((subject) => (
+                <FilterPill
+                  key={subject.id}
+                  layoutId="materials-subject-pill"
+                  dot={subjectAccent(subject.id).dot}
+                  active={subjectFilter === String(subject.id)}
+                  onClick={() => setSubjectFilter(String(subject.id))}
+                  count={subject.count}
+                >
                   {subject.name}
-                </option>
+                </FilterPill>
               ))}
-            </select>
 
-            <select
-              value={sortBy}
-              onChange={(event) => setSortBy(event.target.value)}
-              className="rounded-xl border border-border bg-surface px-4 py-2.5 text-sm text-foreground outline-none"
-            >
-              <option value="recent">Most recent</option>
-              <option value="name">Name (A-Z)</option>
-            </select>
-
+              {uncategorizedCount > 0 && (
+                <FilterPill
+                  layoutId="materials-subject-pill"
+                  active={subjectFilter === NO_SUBJECT}
+                  onClick={() => setSubjectFilter(NO_SUBJECT)}
+                  count={uncategorizedCount}
+                >
+                  No subject
+                </FilterPill>
+              )}
+            </div>
           </div>
         )}
 
-        {/* Materials list */}
-        <div className="mt-6">
-
+        <div className="mt-5">
           {loading ? (
-            <p className="text-foreground-soft">Loading materials...</p>
+            <div className="space-y-3" aria-busy="true">
+              {[0, 1, 2].map((index) => (
+                <div key={index} className="skeleton h-22" />
+              ))}
+            </div>
           ) : documents.length === 0 ? (
             <EmptyState
               icon={FileText}
-              title="Your study space is empty"
-              description="Upload your first lecture PDF and start learning with StudyPilot AI."
-              actionLabel="Go to Subjects"
-              onAction={() => navigate("/subjects")}
+              title="Your library is empty"
+              description="Drop your first lecture PDF above and start learning from it."
             />
           ) : visibleDocuments.length === 0 ? (
-            <div className="rounded-2xl border border-border bg-surface px-6 py-12 text-center text-foreground-soft">
-              No materials match your search.
+            <div className="py-12 text-center text-lg text-foreground-soft">
+              No PDFs match.
+              <button type="button" onClick={resetFilters} className="ml-3 font-semibold text-brand-500 underline underline-offset-4">
+                Clear filters
+              </button>
             </div>
           ) : (
-            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {visibleDocuments.map((doc) => (
-                <div
-                  key={doc.id}
-                  className="rounded-2xl border border-border bg-surface p-5"
-                >
-                  <div className="flex items-start gap-3">
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-600/10 text-indigo-500">
-                      <FileText size={20} />
-                    </div>
-
-                    <div className="min-w-0">
-                      <p className="truncate font-medium text-foreground">
-                        {doc.filename}
-                      </p>
-
-                      <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                        {subjectNameById[doc.subject_id] || "No subject"}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                    {doc.total_pages !== undefined && (
-                      <span>{doc.total_pages} pages</span>
-                    )}
-                    {doc.total_chunks !== undefined && (
-                      <span>{doc.total_chunks} chunks</span>
-                    )}
-                    <span>{formatDate(doc.created_at)}</span>
-                  </div>
-
-                  <div className="mt-4 flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        navigate(`/ai-assistant?document=${doc.id}`)
-                      }
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500"
-                    >
-                      <Bot size={14} />
-                      Ask AI
-                    </button>
-
-                    {doc.subject_id && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          navigate(`/subjects/${doc.subject_id}`)
-                        }
-                        className="rounded-lg border border-border px-3 py-2 text-xs font-semibold text-foreground-soft transition hover:bg-hover hover:text-foreground"
-                      >
-                        Open
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(doc.id, doc.filename)}
-                      disabled={deletingId === doc.id}
-                      className="rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400 disabled:opacity-50"
-                    >
-                      {deletingId === doc.id ? "Deleting..." : "Delete"}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <>
+              <p className="sr-only" aria-live="polite">{plural(visibleDocuments.length, "PDF")} shown</p>
+              <ul className="panel divide-y divide-border overflow-hidden">
+                <AnimatePresence initial={false}>
+                  {visibleDocuments.map((doc) => (
+                    <DocumentRow
+                      key={doc.id}
+                      document={doc}
+                      subjectName={subjectNameById[doc.subject_id] || null}
+                      onAsk={() => navigate(`/ai-assistant?document=${doc.id}`)}
+                      onView={() => setViewing({ document_id: doc.id, filename: doc.filename, page: 1, snippet: null })}
+                      onDelete={() => handleDelete(doc)}
+                      deleting={deletingId === doc.id}
+                    />
+                  ))}
+                </AnimatePresence>
+              </ul>
+            </>
           )}
-
         </div>
+      </PageBody>
 
-      </main>
+      <AnimatePresence>
+        {viewing && (
+          <CitationViewer
+            key="pdf-viewer"
+            citation={viewing}
+            onClose={closeViewer}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }

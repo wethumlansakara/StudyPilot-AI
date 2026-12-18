@@ -1,24 +1,34 @@
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from fastapi import (
     FastAPI,
     UploadFile,
     File,
     HTTPException,
-    Depends
+    Depends,
+    Header
 )
 
-from pydantic import BaseModel
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from pydantic import BaseModel, Field
+from contextlib import aclosing, asynccontextmanager
+from datetime import datetime, timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo
 from typing import Literal
 from pathlib import Path
 from dotenv import load_dotenv
 
+import asyncio
 import pymupdf
-import io
 import json
+import logging
 import re
 import os
+import threading
 import httpx
 import numpy as np
 
@@ -34,6 +44,8 @@ from fastembed import TextEmbedding
 # ============================================================
 
 from auth import (
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    ADMIN_EMAILS,
     hash_password,
     verify_password,
     create_access_token,
@@ -46,6 +58,8 @@ from auth import (
 # ============================================================
 
 from database import (
+    ConflictError,
+    close_pool,
     init_database,
     save_document,
     search_chunks,
@@ -58,6 +72,7 @@ from database import (
     create_subject,
     get_subjects,
     get_subject,
+    update_subject,
     delete_subject,
     get_document,
     get_document_chunks,
@@ -69,6 +84,7 @@ from database import (
     create_quiz,
     get_quiz,
     get_quiz_questions,
+    start_quiz,
     get_quizzes,
     delete_quiz,
     save_quiz_attempt,
@@ -78,7 +94,9 @@ from database import (
     get_flashcards,
     get_flashcard_decks,
     delete_flashcard_deck,
-    set_flashcard_known,
+    review_flashcard,
+    record_activity,
+    get_activity,
     sync_admin_flag,
     get_admin_stats,
     get_all_users,
@@ -105,10 +123,30 @@ import storage
 
 
 # ============================================================
+# STUDY RULES
+# ============================================================
+
+from study import current_streak, end_of_day, longest_streak
+
+
+# ============================================================
 # ENVIRONMENT
 # ============================================================
 
 load_dotenv()
+
+# Full details of every failure go here; API responses only carry a
+# short message that is safe to show.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+)
+
+# One INFO line per LLM request, and the pool's own housekeeping
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("psycopg.pool").setLevel(logging.WARNING)
+
+logger = logging.getLogger("studypilot")
 
 OPENROUTER_API_KEY = os.getenv(
     "OPENROUTER_API_KEY"
@@ -119,16 +157,6 @@ if not OPENROUTER_API_KEY:
         "WARNING: OPENROUTER_API_KEY "
         "was not found."
     )
-
-# Comma-separated list of emails that should be treated as
-# StudyPilot admins. Checked (and synced onto the users table)
-# at register/login time, so promoting an admin is just adding
-# their email here and having them log back in.
-ADMIN_EMAILS = {
-    email.strip().lower()
-    for email in os.getenv("ADMIN_EMAILS", "").split(",")
-    if email.strip()
-}
 
 # Free OpenRouter models - no extra API key needed. If the primary
 # model is rate-limited, overloaded or withdrawn from the free tier,
@@ -155,10 +183,50 @@ SUMMARY_BATCH_CHAR_LIMIT = 12000
 
 
 # ============================================================
+# UPLOAD AND INPUT LIMITS
+# ============================================================
+
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "200"))
+MAX_QUESTION_LENGTH = int(os.getenv("MAX_QUESTION_LENGTH", "2000"))
+
+# Follow-up questions: how much of the conversation the AI is shown.
+# Older messages are dropped and long ones shortened.
+MAX_HISTORY_MESSAGES = 6
+MAX_HISTORY_MESSAGE_CHARS = 4_000
+
+# Passages at least this similar are about the question. A follow-up
+# like "explain that more simply" scores below 0.2 by itself.
+RELATED_SIMILARITY = 0.35
+
+MAX_FILENAME_LENGTH = 255
+MAX_ANSWER_LENGTH = 10_000
+MAX_SAVED_QUESTION_LENGTH = 5_000
+MAX_SAVED_ANSWER_LENGTH = 50_000
+
+# Whole request bodies. An upload gets a little extra for the
+# multipart wrapping around the file itself.
+MAX_UPLOAD_BODY_BYTES = MAX_UPLOAD_BYTES + 64 * 1024
+MAX_JSON_BODY_BYTES = 1024 * 1024
+
+UPLOAD_TOO_LARGE = (
+    f"This PDF is too large. The maximum size is {MAX_UPLOAD_MB} MB."
+)
+
+
+# ============================================================
 # FASTAPI
 # ============================================================
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    close_pool()
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="StudyPilot AI API",
     description=(
         "AI-powered study and "
@@ -168,21 +236,133 @@ app = FastAPI(
 )
 
 # ============================================================
+# REQUEST GUARD
+# ============================================================
+
+class RequestGuard:
+    """
+    Stops oversized request bodies before they are parsed, and turns
+    unexpected errors into a plain JSON 500 (details are only logged).
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        is_upload = scope["path"] == "/upload-pdf"
+        limit = MAX_UPLOAD_BODY_BYTES if is_upload else MAX_JSON_BODY_BYTES
+        message = UPLOAD_TOO_LARGE if is_upload else "This request is too large."
+
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+
+        if declared.isdigit() and int(declared) > limit:
+            await JSONResponse(
+                {"detail": message},
+                status_code=413
+            )(scope, receive, send)
+            return
+
+        received = 0
+        started = False
+
+        # Content-Length can be missing (chunked), so count as well
+        async def limited_receive():
+            nonlocal received
+
+            event = await receive()
+            received += len(event.get("body", b""))
+
+            if received > limit:
+                raise HTTPException(status_code=413, detail=message)
+
+            return event
+
+        async def tracked_send(event):
+            nonlocal started
+
+            started = started or event["type"] == "http.response.start"
+            await send(event)
+
+        try:
+            await self.app(scope, limited_receive, tracked_send)
+
+        except Exception:
+            logger.exception(
+                "Unhandled error in %s %s", scope["method"], scope["path"]
+            )
+
+            if started:
+                raise
+
+            await JSONResponse(
+                {"detail": "Something went wrong on our side. Please try again."},
+                status_code=500
+            )(scope, receive, send)
+
+
+# Added before CORS, so CORS wraps it and browsers can read its errors
+app.add_middleware(RequestGuard)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request, error: RequestValidationError):
+    """
+    Describe the first invalid field in one readable sentence.
+    """
+
+    problem = error.errors()[0]
+    field = str(problem["loc"][-1]).replace("_", " ").capitalize()
+
+    if problem["type"] in ("string_too_long", "too_long"):
+        unit = "characters" if problem["type"] == "string_too_long" else "items"
+
+        return JSONResponse(
+            {
+                "detail": (
+                    f"{field} is too long (maximum "
+                    f"{problem['ctx']['max_length']:,} {unit})."
+                )
+            },
+            status_code=400
+        )
+
+    return JSONResponse(
+        {"detail": f"{field}: {problem['msg']}"},
+        status_code=422
+    )
+
+
+# ============================================================
 # CORS - FRONTEND CONNECTION
 # ============================================================
 
+# Comma-separated origins, e.g. https://studypilot.example.com
+ALLOWED_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+]
+
+# Same-WiFi phone/tablet access to the local dev server, on whatever
+# private IP the router currently gives this PC.
+LOCAL_NETWORK_ORIGINS = (
+    r"http://(192\.168|10|172\.(1[6-9]|2\d|3[01]))"
+    r"(\.\d{1,3}){2,3}:5173"
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
+    allow_origins=ALLOWED_ORIGINS or [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ],
-    # Same-WiFi phone/tablet access to the local dev server, on
-    # whatever private IP the router currently gives this PC.
-    allow_origin_regex=(
-        r"http://(192\.168|10|172\.(1[6-9]|2\d|3[01]))"
-        r"(\.\d{1,3}){2,3}:5173"
-    ),
+    # Development default only: an explicit list is used as it is
+    allow_origin_regex=None if ALLOWED_ORIGINS else LOCAL_NETWORK_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -280,36 +460,43 @@ def embed_text(
 # ============================================================
 
 class RegisterRequest(BaseModel):
-    name: str
-    email: str
-    password: str
+    name: str = Field(max_length=150)
+    email: str = Field(max_length=255)
+    password: str = Field(max_length=256)
 
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=255)
+    password: str = Field(max_length=1024)
 
 
 class DeleteAccountRequest(BaseModel):
-    password: str
+    password: str = Field(max_length=1024)
 
 
 class SubjectRequest(BaseModel):
-    name: str
-    description: str | None = None
+    name: str = Field(max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
 
 
 class SearchRequest(BaseModel):
-    question: str
+    question: str = Field(max_length=MAX_QUESTION_LENGTH)
     subject_id: int
     top_k: int = 3
 
 
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=MAX_SAVED_ANSWER_LENGTH)
+
+
 class AskRequest(BaseModel):
-    question: str
+    question: str = Field(max_length=MAX_QUESTION_LENGTH)
     subject_id: int | None = None
     document_id: int | None = None
     top_k: int = 3
+    # The conversation so far, oldest first, without this question
+    history: list[ChatMessage] = Field(default_factory=list, max_length=50)
 
 
 class SummaryRequest(BaseModel):
@@ -321,7 +508,7 @@ class SummaryRequest(BaseModel):
 class QuizRequest(BaseModel):
     subject_id: int
     document_id: int | None = None
-    title: str | None = None
+    title: str | None = Field(default=None, max_length=200)
     num_mcq: int = 5
     num_written: int = 2
     # Weak topic to drill: every question targets it
@@ -330,17 +517,17 @@ class QuizRequest(BaseModel):
 
 class QuizAnswerItem(BaseModel):
     question_id: int
-    answer: str = ""
+    answer: str = Field(default="", max_length=MAX_ANSWER_LENGTH)
 
 
 class QuizAttemptRequest(BaseModel):
-    answers: list[QuizAnswerItem]
+    answers: list[QuizAnswerItem] = Field(max_length=100)
 
 
 class FlashcardRequest(BaseModel):
     subject_id: int
     document_id: int | None = None
-    title: str | None = None
+    title: str | None = Field(default=None, max_length=200)
     num_cards: int = 10
 
 
@@ -351,19 +538,105 @@ class FlashcardStatusRequest(BaseModel):
 class ExamRequest(BaseModel):
     subject_id: int
     num_questions: int = 15
+    # Leave it out for an exam without a clock
+    time_limit_minutes: int | None = Field(default=None, ge=1, le=180)
 
 
 class SavedQuestionCitation(BaseModel):
-    filename: str
+    filename: str = Field(max_length=MAX_FILENAME_LENGTH)
     page: int
+    # What the source viewer needs to open the PDF again. Optional:
+    # bookmarks saved before these were kept don't have them.
+    document_id: int | None = None
+    snippet: str | None = Field(default=None, max_length=5000)
 
 
 class SavedQuestionRequest(BaseModel):
     subject_id: int | None = None
     source_type: Literal["ai_chat", "quiz"] = "ai_chat"
-    question: str
-    answer: str
-    citations: list[SavedQuestionCitation] | None = None
+    question: str = Field(max_length=MAX_SAVED_QUESTION_LENGTH)
+    answer: str = Field(max_length=MAX_SAVED_ANSWER_LENGTH)
+    citations: list[SavedQuestionCitation] | None = Field(
+        default=None,
+        max_length=50
+    )
+
+
+# ============================================================
+# THE STUDENT'S DAY
+# ============================================================
+
+def get_timezone(
+    x_timezone: str | None = Header(default=None)
+) -> tzinfo:
+    """
+    The browser's time zone, e.g. "Asia/Colombo", so "today" is the
+    student's own day. UTC if it is missing or unknown.
+    """
+
+    try:
+        return ZoneInfo(x_timezone) if x_timezone else timezone.utc
+
+    # Unknown names, malformed ones, and folders such as "Asia"
+    except (KeyError, ValueError, OSError):
+        return timezone.utc
+
+
+def log_activity(
+    user_id: int,
+    event_type: str,
+    user_timezone: tzinfo
+) -> None:
+    """
+    Count a study event towards the streak. The studying itself has
+    already worked, so a failure here is logged and not reported.
+    """
+
+    try:
+        record_activity(
+            user_id=user_id,
+            activity_date=datetime.now(user_timezone).date(),
+            event_type=event_type
+        )
+
+    except Exception:
+        logger.exception("Could not record %s activity", event_type)
+
+
+def activity_summary(
+    user_id: int,
+    user_timezone: tzinfo
+) -> dict:
+    """
+    Streak, today's study events and the number of events per day.
+    """
+
+    today = datetime.now(user_timezone).date()
+    per_day = {}
+    today_counts = {
+        "pdf_upload": 0,
+        "quiz_attempt": 0,
+        "flashcard_review": 0,
+        "ai_question": 0
+    }
+
+    for row in get_activity(user_id):
+        day = row["activity_date"]
+        per_day[day] = per_day.get(day, 0) + row["event_count"]
+
+        if day == today:
+            today_counts[row["event_type"]] = row["event_count"]
+
+    return {
+        "current_streak": current_streak(set(per_day), today),
+        "longest_streak": longest_streak(set(per_day)),
+        "studied_today": today in per_day,
+        "today": today_counts,
+        "days": [
+            {"date": day, "count": count}
+            for day, count in per_day.items()
+        ]
+    }
 
 
 # ============================================================
@@ -518,8 +791,7 @@ def register_user(
         user = create_user(
             name=name,
             email=email,
-            password_hash=password_hash,
-            is_admin=email in ADMIN_EMAILS
+            password_hash=password_hash
         )
 
 
@@ -559,7 +831,7 @@ def register_user(
         }
 
 
-    except ValueError as e:
+    except ConflictError as e:
 
         raise HTTPException(
             status_code=409,
@@ -567,14 +839,13 @@ def register_user(
         )
 
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not create account")
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                "Could not create account: "
-                f"{str(e)}"
-            )
+            detail="Could not create account. Please try again."
         )
 
 
@@ -622,18 +893,19 @@ def login_user(
 
 
     # ------------------------------------------------------------
-    # Keep the admin flag in sync with the ADMIN_EMAILS allowlist,
-    # so adding/removing an email there takes effect on next login
+    # Removing an email from ADMIN_EMAILS revokes admin rights here.
+    # Logging in never grants them: that takes grant_admin.py, since
+    # nothing proves who registered an allowlisted address.
     # ------------------------------------------------------------
 
-    should_be_admin = email in ADMIN_EMAILS
+    if user["is_admin"] and email not in ADMIN_EMAILS:
 
-    if user["is_admin"] != should_be_admin:
         sync_admin_flag(
             user_id=user["id"],
-            should_be_admin=should_be_admin
+            should_be_admin=False
         )
-        user["is_admin"] = should_be_admin
+
+        user["is_admin"] = False
 
 
     access_token = create_access_token(
@@ -780,10 +1052,13 @@ def admin_stats(
 
         return get_admin_stats()
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not retrieve platform stats")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not retrieve platform stats: {str(e)}"
+            detail="Could not retrieve platform stats. Please try again."
         )
 
 
@@ -807,10 +1082,13 @@ def admin_list_users(
             "users": users
         }
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not retrieve users")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not retrieve users: {str(e)}"
+            detail="Could not retrieve users. Please try again."
         )
 
 
@@ -855,10 +1133,13 @@ def admin_delete_user(
     except HTTPException:
         raise
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not delete user")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not delete user: {str(e)}"
+            detail="Could not delete user. Please try again."
         )
 
 
@@ -903,7 +1184,7 @@ def add_subject(
         }
 
 
-    except ValueError as e:
+    except ConflictError as e:
 
         raise HTTPException(
             status_code=409,
@@ -911,14 +1192,13 @@ def add_subject(
         )
 
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not create subject")
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                "Could not create subject: "
-                f"{str(e)}"
-            )
+            detail="Could not create subject. Please try again."
         )
 
 
@@ -949,14 +1229,13 @@ def list_subjects(
         }
 
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not retrieve subjects")
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                "Could not retrieve subjects: "
-                f"{str(e)}"
-            )
+            detail="Could not retrieve subjects. Please try again."
         )
 
 
@@ -999,14 +1278,87 @@ def view_subject(
         raise
 
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not retrieve subject")
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                "Could not retrieve subject: "
-                f"{str(e)}"
+            detail="Could not retrieve subject. Please try again."
+        )
+
+
+# ============================================================
+# UPDATE SUBJECT
+# ============================================================
+
+@app.patch("/subjects/{subject_id}")
+def edit_subject(
+    subject_id: int,
+    request: SubjectRequest,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+
+    name = request.name.strip()
+
+
+    if not name:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Subject name cannot be empty."
+        )
+
+
+    try:
+
+        subject = update_subject(
+            subject_id=subject_id,
+            user_id=user_id,
+            name=name,
+            description=request.description
+        )
+
+
+        if not subject:
+
+            raise HTTPException(
+                status_code=404,
+                detail="Subject not found."
             )
+
+
+        return {
+            "message":
+                "Subject updated successfully",
+
+            "subject":
+                subject
+        }
+
+
+    except HTTPException:
+
+        raise
+
+
+    except ConflictError as e:
+
+        raise HTTPException(
+            status_code=409,
+            detail=str(e)
+        )
+
+
+    except Exception:
+
+        logger.exception("Could not update subject")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not update subject. Please try again."
         )
 
 
@@ -1066,14 +1418,13 @@ def remove_subject(
         raise
 
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not delete subject")
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                "Could not delete subject: "
-                f"{str(e)}"
-            )
+            detail="Could not delete subject. Please try again."
         )
 
 
@@ -1237,17 +1588,115 @@ def retrieve_chunks(
 
 
 # ============================================================
+# EXTRACT TEXT FROM A PDF
+# ============================================================
+
+# MuPDF must not run in two threads at once, and uploads now do
+_pymupdf_lock = threading.Lock()
+
+
+def extract_pdf_chunks(
+    pdf_bytes: bytes,
+    filename: str
+) -> tuple[int, list[dict]]:
+    """
+    Return (page count, text chunks) for an uploaded PDF. Raises a 400
+    if it can't be read, has too many pages or contains no text.
+    """
+
+    with _pymupdf_lock:
+
+        try:
+            document = pymupdf.open(
+                stream=pdf_bytes,
+                filetype="pdf"
+            )
+
+        except Exception:
+            logger.warning("Rejected an unreadable PDF", exc_info=True)
+
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "This file could not be read as a PDF. "
+                    "It may be damaged."
+                )
+            )
+
+        with document:
+
+            if document.needs_pass:
+
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "This PDF is password-protected. Remove the "
+                        "password and upload it again."
+                    )
+                )
+
+            total_pages = len(document)
+
+            if total_pages == 0:
+
+                raise HTTPException(
+                    status_code=400,
+                    detail="PDF does not contain any pages."
+                )
+
+            if total_pages > MAX_PDF_PAGES:
+
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"This PDF has {total_pages} pages. The maximum "
+                        f"is {MAX_PDF_PAGES}, so split it into parts."
+                    )
+                )
+
+            page_texts = [
+                clean_text(page.get_text("text"))
+                for page in document
+            ]
+
+    chunks = [
+        {
+            "filename": filename,
+            "page": page_number,
+            "chunk": chunk_number,
+            "text": chunk
+        }
+        for page_number, page_text in enumerate(page_texts, start=1)
+        for chunk_number, chunk in enumerate(create_chunks(page_text), start=1)
+    ]
+
+    if not chunks:
+
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "No readable text was found "
+                "in this PDF. The PDF may "
+                "contain scanned images."
+            )
+        )
+
+    return total_pages, chunks
+
+
+# ============================================================
 # UPLOAD PDF TO SUBJECT - PROTECTED
 # ============================================================
 
 @app.post("/upload-pdf")
-async def upload_pdf(
+def upload_pdf(
     subject_id: int | None = None,
     file: UploadFile = File(...),
 
     user_id: int = Depends(
         get_current_user_id
-    )
+    ),
+    user_timezone: tzinfo = Depends(get_timezone)
 ):
 
     # --------------------------------------------------------
@@ -1302,7 +1751,27 @@ async def upload_pdf(
         )
 
 
-    document = None
+    if len(file.filename) > MAX_FILENAME_LENGTH:
+
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "The file name is too long (maximum "
+                f"{MAX_FILENAME_LENGTH} characters)."
+            )
+        )
+
+
+    # --------------------------------------------------------
+    # Check size before reading the file into memory
+    # --------------------------------------------------------
+
+    if file.size is not None and file.size > MAX_UPLOAD_BYTES:
+
+        raise HTTPException(
+            status_code=413,
+            detail=UPLOAD_TOO_LARGE
+        )
 
 
     try:
@@ -1311,7 +1780,7 @@ async def upload_pdf(
         # Read PDF
         # ----------------------------------------------------
 
-        pdf_bytes = await file.read()
+        pdf_bytes = file.file.read(MAX_UPLOAD_BYTES + 1)
 
 
         if not pdf_bytes:
@@ -1322,77 +1791,18 @@ async def upload_pdf(
             )
 
 
-        document = pymupdf.open(
-            stream=io.BytesIO(pdf_bytes),
-            filetype="pdf"
+        if len(pdf_bytes) > MAX_UPLOAD_BYTES:
+
+            raise HTTPException(
+                status_code=413,
+                detail=UPLOAD_TOO_LARGE
+            )
+
+
+        total_pages, new_chunks = extract_pdf_chunks(
+            pdf_bytes,
+            file.filename
         )
-
-
-        total_pages = len(document)
-
-
-        if total_pages == 0:
-
-            raise HTTPException(
-                status_code=400,
-                detail="PDF does not contain any pages."
-            )
-
-
-        new_chunks = []
-
-
-        # ----------------------------------------------------
-        # Extract page text
-        # ----------------------------------------------------
-
-        for page_number, page in enumerate(
-            document,
-            start=1
-        ):
-
-            raw_text = page.get_text(
-                "text"
-            )
-
-            cleaned_text = clean_text(
-                raw_text
-            )
-
-            page_chunks = create_chunks(
-                cleaned_text
-            )
-
-
-            for chunk_number, chunk in enumerate(
-                page_chunks,
-                start=1
-            ):
-
-                new_chunks.append(
-                    {
-                        "filename": file.filename,
-                        "page": page_number,
-                        "chunk": chunk_number,
-                        "text": chunk
-                    }
-                )
-
-
-        # ----------------------------------------------------
-        # Check readable text
-        # ----------------------------------------------------
-
-        if not new_chunks:
-
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "No readable text was found "
-                    "in this PDF. The PDF may "
-                    "contain scanned images."
-                )
-            )
 
 
         # ----------------------------------------------------
@@ -1445,6 +1855,8 @@ async def upload_pdf(
         # extracted page text.
         # ----------------------------------------------------
 
+        log_activity(user_id, "pdf_upload", user_timezone)
+
         file_stored = False
 
         try:
@@ -1462,12 +1874,11 @@ async def upload_pdf(
 
             file_stored = True
 
-        except Exception as e:
+        except Exception:
             storage.delete_document_file(user_id, document_id)
 
-            print(
-                f"WARNING: could not store PDF for document "
-                f"{document_id}: {e}"
+            logger.exception(
+                "Could not store the PDF for document %s", document_id
             )
 
 
@@ -1536,7 +1947,7 @@ async def upload_pdf(
         raise
 
 
-    except ValueError as e:
+    except ConflictError as e:
 
         raise HTTPException(
             status_code=409,
@@ -1544,23 +1955,19 @@ async def upload_pdf(
         )
 
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not process PDF")
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                "Could not process PDF: "
-                f"{str(e)}"
-            )
+            detail="Could not process PDF. Please try again."
         )
 
 
     finally:
 
-        if document is not None:
-            document.close()
-
-        await file.close()
+        file.file.close()
 
 # ============================================================
 # SEMANTIC SEARCH BY SUBJECT - PROTECTED
@@ -1629,14 +2036,13 @@ def semantic_search(
 
         raise
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Semantic search failed")
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                "Semantic search failed: "
-                f"{str(e)}"
-            )
+            detail="Semantic search failed. Please try again."
         )
 
 
@@ -1658,6 +2064,61 @@ class OpenRouterError(Exception):
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
+
+
+def llm_http_error(status_code: int) -> HTTPException:
+    """
+    What the student sees when the AI service fails. Its own 4xx codes
+    are never passed on: a 401 for our API key, say, would look like
+    the student's session had expired.
+    """
+
+    if status_code == 429:
+        return HTTPException(
+            status_code=429,
+            detail="The AI is busy right now. Please try again in a minute."
+        )
+
+    return HTTPException(
+        status_code=503 if status_code == 503 else 502,
+        detail="The AI service is unavailable right now. Please try again later."
+    )
+
+
+def raise_for_error_body(data: dict) -> None:
+    """
+    Upstream provider failures can arrive as HTTP 200 + an error body,
+    or as an error inside a stream. Raise those as OpenRouterError.
+    """
+
+    if data.get("error"):
+        error = data["error"] if isinstance(data["error"], dict) else {}
+
+        try:
+            code = int(error.get("code") or 502)
+        except (TypeError, ValueError):
+            code = 502
+
+        if not 400 <= code <= 599:
+            code = 502
+
+        raise OpenRouterError(
+            code,
+            str(error.get("message") or data["error"])
+        )
+
+
+def llm_models() -> list[str]:
+    """
+    The models to try, in order.
+    """
+
+    models = [OPENROUTER_MODEL]
+
+    if OPENROUTER_FALLBACK_MODEL and OPENROUTER_FALLBACK_MODEL != OPENROUTER_MODEL:
+        models.append(OPENROUTER_FALLBACK_MODEL)
+
+    return models
 
 
 async def request_completion(
@@ -1690,22 +2151,7 @@ async def request_completion(
     except ValueError:
         raise OpenRouterError(502, "OpenRouter returned invalid JSON.")
 
-    # Upstream provider failures can arrive as HTTP 200 + an error body
-    if data.get("error"):
-        error = data["error"] if isinstance(data["error"], dict) else {}
-
-        try:
-            code = int(error.get("code") or 502)
-        except (TypeError, ValueError):
-            code = 502
-
-        if not 400 <= code <= 599:
-            code = 502
-
-        raise OpenRouterError(
-            code,
-            str(error.get("message") or data["error"])
-        )
+    raise_for_error_body(data)
 
     choices = data.get("choices") or []
     content = (
@@ -1734,13 +2180,10 @@ async def call_openrouter(
     if not OPENROUTER_API_KEY:
         raise HTTPException(
             status_code=500,
-            detail="OpenRouter API key is not configured."
+            detail="AI features are not set up on this server yet."
         )
 
-    models = [OPENROUTER_MODEL]
-
-    if OPENROUTER_FALLBACK_MODEL and OPENROUTER_FALLBACK_MODEL != OPENROUTER_MODEL:
-        models.append(OPENROUTER_FALLBACK_MODEL)
+    models = llm_models()
 
     async with httpx.AsyncClient(timeout=timeout) as client:
 
@@ -1753,52 +2196,127 @@ async def call_openrouter(
 
             except OpenRouterError as e:
                 if not has_fallback or e.status_code not in OPENROUTER_FALLBACK_STATUSES:
-                    raise HTTPException(
-                        status_code=e.status_code,
-                        detail=f"OpenRouter error ({model}): {e.detail}"
+                    logger.error(
+                        "OpenRouter model %s failed (%s): %s",
+                        model, e.status_code, e.detail[:1000]
                     )
 
-                print(
-                    f"WARNING: OpenRouter model {model} failed "
-                    f"({e.status_code}); retrying with {models[index + 1]}"
+                    raise llm_http_error(e.status_code)
+
+                logger.warning(
+                    "OpenRouter model %s failed (%s); retrying with %s",
+                    model, e.status_code, models[index + 1]
                 )
 
             except httpx.TimeoutException:
                 if not has_fallback:
                     raise HTTPException(
                         status_code=504,
-                        detail="OpenRouter request timed out. Please try again."
+                        detail="The AI took too long to answer. Please try again."
                     )
 
-                print(
-                    f"WARNING: OpenRouter model {model} timed out; "
-                    f"retrying with {models[index + 1]}"
+                logger.warning(
+                    "OpenRouter model %s timed out; retrying with %s",
+                    model, models[index + 1]
                 )
 
-            except httpx.RequestError as e:
+            except httpx.RequestError:
                 # A network problem would hit the fallback too
+                logger.exception("Could not connect to OpenRouter")
+
                 raise HTTPException(
                     status_code=502,
-                    detail=f"Could not connect to OpenRouter: {str(e)}"
+                    detail="Could not reach the AI service. Please try again."
                 )
 
 
 # ============================================================
-# ASK AI BY SUBJECT - PROTECTED
+# CONVERSATION MEMORY
 # ============================================================
 
-@app.post("/ask")
-async def ask_ai(
-    request: AskRequest,
-    user_id: int = Depends(
-        get_current_user_id
-    )
+def recent_history(
+    history: list[ChatMessage]
+) -> list[dict]:
+    """
+    The last few messages, each kept to a sensible length, starting
+    with one of the student's questions.
+    """
+
+    messages = [
+        {
+            "role": message.role,
+            "content": message.content[:MAX_HISTORY_MESSAGE_CHARS]
+        }
+        for message in history[-MAX_HISTORY_MESSAGES:]
+    ]
+
+    while messages and messages[0]["role"] != "user":
+        messages.pop(0)
+
+    return messages
+
+
+def retrieve_for_conversation(
+    question: str,
+    history: list[dict],
+    **scope
 ):
+    """
+    Find the passages for a question that may be a follow-up.
+
+    "Explain that more simply" matches nothing useful by itself, so
+    earlier questions are put in front of it, newest first, until the
+    search finds something related. That keeps it on the latest topic,
+    and a question that is clear by itself is searched for alone.
+    """
+
+    earlier = [
+        message["content"]
+        for message in history
+        if message["role"] == "user"
+    ]
+
+    best = []
+    best_score = 0.0
+
+    for start in range(len(earlier), -1, -1):
+        results = retrieve_chunks(
+            question="\n".join([*earlier[start:], question]),
+            **scope
+        )
+
+        # No PDFs in this scope, whatever the question
+        if not results:
+            return results
+
+        score = results[0]["similarity_score"]
+
+        if not best or score > best_score:
+            best, best_score = results, score
+
+        if score >= RELATED_SIMILARITY:
+            break
+
+    return best
+
+
+# ============================================================
+# PREPARE A TUTOR ANSWER
+# ============================================================
+
+async def prepare_answer(
+    request: AskRequest,
+    user_id: int
+) -> dict:
+    """
+    Everything /ask and /ask/stream do before the AI writes: check the
+    scope, find the passages, and build the prompt and citations.
+    """
 
     if not OPENROUTER_API_KEY:
         raise HTTPException(
             status_code=500,
-            detail="OpenRouter API key is not configured."
+            detail="AI features are not set up on this server yet."
         )
 
     # --------------------------------------------------------
@@ -1811,7 +2329,8 @@ async def ask_ai(
 
     if request.document_id is not None:
 
-        document = get_document(
+        document = await run_in_threadpool(
+            get_document,
             document_id=request.document_id,
             user_id=user_id
         )
@@ -1827,7 +2346,8 @@ async def ask_ai(
 
     elif request.subject_id is not None:
 
-        subject = get_subject(
+        subject = await run_in_threadpool(
+            get_subject,
             subject_id=request.subject_id,
             user_id=user_id
         )
@@ -1845,8 +2365,12 @@ async def ask_ai(
         scope_label = "All Materials"
         scope_description = "all of the student's uploaded materials"
 
-    relevant_chunks = retrieve_chunks(
+    history = recent_history(request.history)
+
+    relevant_chunks = await run_in_threadpool(
+        retrieve_for_conversation,
         question=request.question,
+        history=history,
         user_id=user_id,
         top_k=request.top_k,
         subject_id=request.subject_id if document is None else None,
@@ -1899,6 +2423,12 @@ IMPORTANT RULES:
 9. Do not use information outside of {scope_description}.
 """
 
+    if history:
+        system_prompt += """10. Earlier messages show what a follow-up such as "explain
+    that more simply" or "give me an example" refers to. Facts
+    must still come from the lecture context.
+"""
+
     user_prompt = f"""
 SELECTED SCOPE:
 
@@ -1919,67 +2449,328 @@ Answer the student's question using only the lecture context
 from the selected scope.
 """
 
-    try:
-        answer, model_used = await call_openrouter(
-            [
+    # One citation per document page, carrying the passage the
+    # answer was grounded in so the viewer can show it.
+    sources = []
+    seen_sources = set()
+
+    for item in relevant_chunks:
+        source_key = (item["document_id"], item["page"])
+
+        if source_key not in seen_sources:
+            seen_sources.add(source_key)
+            sources.append(
                 {
-                    "role": "system",
-                    "content": system_prompt
-                },
-                {
-                    "role": "user",
-                    "content": user_prompt
+                    "document_id": item["document_id"],
+                    "filename": item["filename"],
+                    "page": item["page"],
+                    "snippet": item["text"]
                 }
-            ]
+            )
+
+    return {
+        "messages": [
+            {
+                "role": "system",
+                "content": system_prompt
+            },
+            *history,
+            {
+                "role": "user",
+                "content": user_prompt
+            }
+        ],
+        "sources": sources,
+        "scope": scope_label,
+        "subject": (
+            {"id": subject["id"], "name": subject["name"]}
+            if subject
+            else None
+        ),
+        "document": (
+            {"id": document["id"], "filename": document["filename"]}
+            if document
+            else None
         )
+    }
 
-        # One citation per document page, carrying the passage the
-        # answer was grounded in so the viewer can show it.
-        sources = []
-        seen_sources = set()
 
-        for item in relevant_chunks:
-            source_key = (item["document_id"], item["page"])
+# ============================================================
+# ASK AI BY SUBJECT - PROTECTED
+# ============================================================
 
-            if source_key not in seen_sources:
-                seen_sources.add(source_key)
-                sources.append(
-                    {
-                        "document_id": item["document_id"],
-                        "filename": item["filename"],
-                        "page": item["page"],
-                        "snippet": item["text"]
-                    }
-                )
+@app.post("/ask")
+async def ask_ai(
+    request: AskRequest,
+    user_id: int = Depends(
+        get_current_user_id
+    ),
+    user_timezone: tzinfo = Depends(get_timezone)
+):
 
-        return {
-            "question": request.question,
-            "scope": scope_label,
-            "subject": (
-                {"id": subject["id"], "name": subject["name"]}
-                if subject
-                else None
-            ),
-            "document": (
-                {"id": document["id"], "filename": document["filename"]}
-                if document
-                else None
-            ),
-            "answer": answer,
-            "model_used": model_used,
-            "sources": sources,
-            "subject_filtered": True,
-            "private_to_user": True
-        }
+    prepared = await prepare_answer(request, user_id)
+
+    try:
+        answer, model_used = await call_openrouter(prepared["messages"])
 
     except HTTPException:
         raise
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not generate AI answer")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not generate AI answer: {str(e)}"
+            detail="Could not generate AI answer. Please try again."
         )
+
+    await run_in_threadpool(
+        log_activity, user_id, "ai_question", user_timezone
+    )
+
+    return {
+        "question": request.question,
+        "scope": prepared["scope"],
+        "subject": prepared["subject"],
+        "document": prepared["document"],
+        "answer": answer,
+        "model_used": model_used,
+        "sources": prepared["sources"],
+        "subject_filtered": True,
+        "private_to_user": True
+    }
+
+
+# ============================================================
+# STREAM A CHAT COMPLETION
+# ============================================================
+
+async def stream_completion(
+    client: httpx.AsyncClient,
+    model: str,
+    messages: list[dict]
+):
+    """
+    One streamed completion against one model, yielding (text, model)
+    as it is written. Raises OpenRouterError if the model refuses,
+    writes nothing, or stops before it has finished.
+    """
+
+    wrote_text = False
+    finished = False
+
+    async with client.stream(
+        "POST",
+        OPENROUTER_URL,
+        headers={
+            "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+            "Content-Type": "application/json"
+        },
+        json={
+            "model": model,
+            "messages": messages,
+            "stream": True
+        }
+    ) as response:
+
+        if response.status_code != 200:
+            body = await response.aread()
+
+            raise OpenRouterError(
+                response.status_code,
+                body.decode("utf-8", errors="replace")
+            )
+
+        async for line in response.aiter_lines():
+
+            # Blank separators and ": OPENROUTER PROCESSING" keep-alives
+            if not line.startswith("data:"):
+                continue
+
+            payload = line[len("data:"):].strip()
+
+            if payload == "[DONE]":
+                finished = True
+                break
+
+            try:
+                data = json.loads(payload)
+            except ValueError:
+                raise OpenRouterError(502, "OpenRouter sent an invalid chunk.")
+
+            raise_for_error_body(data)
+
+            choice = (data.get("choices") or [{}])[0]
+            text = (choice.get("delta") or {}).get("content")
+
+            if text:
+                wrote_text = True
+                yield text, data.get("model") or model
+
+            if choice.get("finish_reason"):
+                finished = True
+
+    if not wrote_text:
+        raise OpenRouterError(502, "OpenRouter returned an empty answer.")
+
+    if not finished:
+        raise OpenRouterError(502, "OpenRouter closed the stream early.")
+
+
+async def stream_openrouter(
+    messages: list[dict],
+    timeout: float = OPENROUTER_TIMEOUT_SECONDS
+):
+    """
+    Streaming version of call_openrouter, yielding (text, model). The
+    fallback model can only step in before the first words are sent:
+    after that, a failure ends the answer with an HTTPException.
+    """
+
+    cut_off = HTTPException(
+        status_code=502,
+        detail="The answer was cut off. Please ask again."
+    )
+
+    models = llm_models()
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+
+        for index, model in enumerate(models):
+
+            has_fallback = index < len(models) - 1
+            started = False
+
+            async with aclosing(
+                stream_completion(client, model, messages)
+            ) as stream:
+
+                try:
+                    # Keep-alives reset the read timeout, so the wait
+                    # for the first words needs a limit of its own
+                    async with asyncio.timeout(timeout):
+                        piece = await anext(stream)
+
+                    started = True
+                    yield piece
+
+                    async for piece in stream:
+                        yield piece
+
+                    return
+
+                except OpenRouterError as e:
+                    logger.warning(
+                        "OpenRouter stream from %s failed (%s): %s",
+                        model, e.status_code, e.detail[:1000]
+                    )
+
+                    if started:
+                        raise cut_off
+
+                    if not has_fallback or e.status_code not in OPENROUTER_FALLBACK_STATUSES:
+                        raise llm_http_error(e.status_code)
+
+                except (TimeoutError, httpx.TimeoutException):
+                    logger.warning("OpenRouter stream from %s timed out", model)
+
+                    if started:
+                        raise cut_off
+
+                    if not has_fallback:
+                        raise HTTPException(
+                            status_code=504,
+                            detail="The AI took too long to answer. Please try again."
+                        )
+
+                except httpx.RequestError:
+                    logger.exception("Could not stream from OpenRouter")
+
+                    if started:
+                        raise cut_off
+
+                    # A network problem would hit the fallback too
+                    raise HTTPException(
+                        status_code=502,
+                        detail="Could not reach the AI service. Please try again."
+                    )
+
+
+# ============================================================
+# ASK AI, STREAMED (SERVER-SENT EVENTS) - PROTECTED
+# ============================================================
+
+def server_sent_event(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@app.post("/ask/stream")
+async def ask_ai_stream(
+    request: AskRequest,
+    user_id: int = Depends(
+        get_current_user_id
+    ),
+    user_timezone: tzinfo = Depends(get_timezone)
+):
+    """
+    Same request as /ask, answered as a stream of events:
+
+        sources  {scope, sources}   the citations, before any text
+        token    {text}             the next piece of the answer
+        done     {model_used}       the answer is complete
+        error    {detail}           it failed; nothing follows
+
+    Problems found before the AI starts (unknown subject, no PDFs) are
+    ordinary HTTP errors, as with /ask.
+    """
+
+    prepared = await prepare_answer(request, user_id)
+
+    async def events():
+
+        yield server_sent_event(
+            "sources",
+            {"scope": prepared["scope"], "sources": prepared["sources"]}
+        )
+
+        model_used = None
+
+        try:
+            async with aclosing(
+                stream_openrouter(prepared["messages"])
+            ) as pieces:
+
+                async for text, model in pieces:
+
+                    if model_used is None:
+                        await run_in_threadpool(
+                            log_activity, user_id, "ai_question", user_timezone
+                        )
+
+                    model_used = model
+
+                    yield server_sent_event("token", {"text": text})
+
+            yield server_sent_event("done", {"model_used": model_used})
+
+        except HTTPException as e:
+            yield server_sent_event("error", {"detail": e.detail})
+
+        except Exception:
+            logger.exception("Could not stream AI answer")
+
+            yield server_sent_event(
+                "error",
+                {"detail": "Could not generate AI answer. Please try again."}
+            )
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        # Proxies such as nginx would otherwise hold the text back
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    )
 
 
 # ============================================================
@@ -2185,7 +2976,8 @@ async def create_summary(
             detail="summary_type must be 'short' or 'detailed'."
         )
 
-    subject = get_subject(
+    subject = await run_in_threadpool(
+        get_subject,
         subject_id=request.subject_id,
         user_id=user_id
     )
@@ -2198,7 +2990,8 @@ async def create_summary(
 
     if request.document_id is not None:
 
-        document = get_document(
+        document = await run_in_threadpool(
+            get_document,
             document_id=request.document_id,
             user_id=user_id
         )
@@ -2212,7 +3005,8 @@ async def create_summary(
                 detail="Document not found in this subject."
             )
 
-        chunks = get_document_chunks(
+        chunks = await run_in_threadpool(
+            get_document_chunks,
             document_id=request.document_id,
             user_id=user_id
         )
@@ -2221,7 +3015,8 @@ async def create_summary(
 
     else:
 
-        chunks = get_subject_chunks(
+        chunks = await run_in_threadpool(
+            get_subject_chunks,
             subject_id=request.subject_id,
             user_id=user_id
         )
@@ -2242,7 +3037,8 @@ async def create_summary(
         summary_type
     )
 
-    summary = save_summary(
+    summary = await run_in_threadpool(
+        save_summary,
         user_id=user_id,
         subject_id=request.subject_id,
         document_id=request.document_id,
@@ -2285,10 +3081,13 @@ def list_summaries(
             "summaries": summaries
         }
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not retrieve summaries")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not retrieve summaries: {str(e)}"
+            detail="Could not retrieve summaries. Please try again."
         )
 
 
@@ -2351,10 +3150,13 @@ def remove_summary(
     except HTTPException:
         raise
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not delete summary")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not delete summary: {str(e)}"
+            detail="Could not delete summary. Please try again."
         )
 
 
@@ -2644,7 +3446,11 @@ def public_quiz_view(quiz):
     """
     Strip correct_answer/explanation before sending a quiz to
     the client for taking, so answers aren't visible up front.
+    A timed exam's questions stay hidden until its clock starts.
     """
+
+    expires_at = quiz["expires_at"]
+    hidden = quiz["time_limit_minutes"] is not None and expires_at is None
 
     return {
         "id": quiz["id"],
@@ -2654,7 +3460,18 @@ def public_quiz_view(quiz):
         "title": quiz["title"],
         "is_exam": quiz["is_exam"],
         "created_at": quiz["created_at"],
-        "questions": [
+        "time_limit_minutes": quiz["time_limit_minutes"],
+        "started_at": quiz["started_at"],
+        "expires_at": expires_at,
+        # For the countdown, so a wrong clock on the student's
+        # device doesn't matter
+        "seconds_remaining": (
+            max(0.0, (expires_at - datetime.now(timezone.utc)).total_seconds())
+            if expires_at
+            else None
+        ),
+        "total_questions": len(quiz["questions"]),
+        "questions": [] if hidden else [
             {
                 "id": question["id"],
                 "order_index": question["order_index"],
@@ -2698,7 +3515,8 @@ async def create_quiz_endpoint(
             )
         )
 
-    subject = get_subject(
+    subject = await run_in_threadpool(
+        get_subject,
         subject_id=request.subject_id,
         user_id=user_id
     )
@@ -2711,7 +3529,8 @@ async def create_quiz_endpoint(
 
     if request.document_id is not None:
 
-        document = get_document(
+        document = await run_in_threadpool(
+            get_document,
             document_id=request.document_id,
             user_id=user_id
         )
@@ -2725,7 +3544,8 @@ async def create_quiz_endpoint(
                 detail="Document not found in this subject."
             )
 
-        chunks = get_document_chunks(
+        chunks = await run_in_threadpool(
+            get_document_chunks,
             document_id=request.document_id,
             user_id=user_id
         )
@@ -2734,7 +3554,8 @@ async def create_quiz_endpoint(
 
     else:
 
-        chunks = get_subject_chunks(
+        chunks = await run_in_threadpool(
+            get_subject_chunks,
             subject_id=request.subject_id,
             user_id=user_id
         )
@@ -2768,7 +3589,8 @@ async def create_quiz_endpoint(
         )
     )
 
-    quiz = create_quiz(
+    quiz = await run_in_threadpool(
+        create_quiz,
         user_id=user_id,
         subject_id=request.subject_id,
         document_id=request.document_id,
@@ -2810,10 +3632,13 @@ def list_quizzes(
             "quizzes": quizzes
         }
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not retrieve quizzes")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not retrieve quizzes: {str(e)}"
+            detail="Could not retrieve quizzes. Please try again."
         )
 
 
@@ -2843,6 +3668,79 @@ def view_quiz(
     quiz["questions"] = get_quiz_questions(quiz_id)
 
     return {"quiz": public_quiz_view(quiz)}
+
+
+# ============================================================
+# START A TIMED EXAM - PROTECTED
+# ============================================================
+
+# Time for the last answers to arrive once the clock runs out. Browsers
+# only wake a hidden tab about once a minute.
+EXAM_GRACE = timedelta(minutes=2)
+
+
+@app.post("/quizzes/{quiz_id}/start")
+def start_timed_exam(
+    quiz_id: int,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+    """
+    Start the clock, or return the exam that is already running.
+    """
+
+    quiz = get_quiz(
+        quiz_id=quiz_id,
+        user_id=user_id
+    )
+
+    if not quiz:
+        raise HTTPException(
+            status_code=404,
+            detail="Quiz not found."
+        )
+
+    if quiz["time_limit_minutes"] is None:
+        raise HTTPException(
+            status_code=400,
+            detail="This quiz has no time limit."
+        )
+
+    try:
+
+        quiz = start_quiz(
+            quiz_id=quiz_id,
+            user_id=user_id,
+            now=datetime.now(timezone.utc)
+        )
+
+        quiz["questions"] = get_quiz_questions(quiz_id)
+
+        user = get_user_by_id(user_id)
+
+        return {
+            "quiz": public_quiz_view(quiz),
+            # A new session that outlasts the exam, so nobody is
+            # signed out just before handing in
+            "access_token": create_access_token(
+                user_id=user_id,
+                email=user["email"],
+                minutes=max(
+                    ACCESS_TOKEN_EXPIRE_MINUTES,
+                    quiz["time_limit_minutes"] + 10
+                )
+            )
+        }
+
+    except Exception:
+
+        logger.exception("Could not start exam")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not start the exam. Please try again."
+        )
 
 
 # ============================================================
@@ -2878,10 +3776,13 @@ def remove_quiz(
     except HTTPException:
         raise
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not delete quiz")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not delete quiz: {str(e)}"
+            detail="Could not delete quiz. Please try again."
         )
 
 
@@ -2895,7 +3796,8 @@ def submit_quiz_attempt(
     request: QuizAttemptRequest,
     user_id: int = Depends(
         get_current_user_id
-    )
+    ),
+    user_timezone: tzinfo = Depends(get_timezone)
 ):
 
     quiz = get_quiz(
@@ -2982,20 +3884,42 @@ def submit_quiz_attempt(
             graded_questions=graded_questions,
             correct_count=correct_count,
             score_percent=score_percent,
-            answer_rows=answer_rows
+            answer_rows=answer_rows,
+            late_after=(
+                datetime.now(timezone.utc) - EXAM_GRACE
+                if quiz["time_limit_minutes"] is not None
+                else None
+            )
         )
 
+        if not attempt:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This exam isn't running. If you already handed "
+                    "it in, your score is on the Progress page."
+                )
+            )
+
         attempt["breakdown"] = breakdown
+
+        log_activity(user_id, "quiz_attempt", user_timezone)
 
         return {
             "message": "Quiz attempt graded successfully",
             "attempt": attempt
         }
 
-    except Exception as e:
+    except HTTPException:
+        raise
+
+    except Exception:
+
+        logger.exception("Could not save quiz attempt")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not save quiz attempt: {str(e)}"
+            detail="Could not save quiz attempt. Please try again."
         )
 
 
@@ -3034,10 +3958,13 @@ def list_quiz_attempts(
             "attempts": attempts
         }
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not retrieve quiz attempts")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not retrieve quiz attempts: {str(e)}"
+            detail="Could not retrieve quiz attempts. Please try again."
         )
 
 
@@ -3234,7 +4161,8 @@ async def create_flashcard_deck_endpoint(
 
     num_cards = max(1, min(request.num_cards, FLASHCARD_MAX_CARDS))
 
-    subject = get_subject(
+    subject = await run_in_threadpool(
+        get_subject,
         subject_id=request.subject_id,
         user_id=user_id
     )
@@ -3247,7 +4175,8 @@ async def create_flashcard_deck_endpoint(
 
     if request.document_id is not None:
 
-        document = get_document(
+        document = await run_in_threadpool(
+            get_document,
             document_id=request.document_id,
             user_id=user_id
         )
@@ -3261,7 +4190,8 @@ async def create_flashcard_deck_endpoint(
                 detail="Document not found in this subject."
             )
 
-        chunks = get_document_chunks(
+        chunks = await run_in_threadpool(
+            get_document_chunks,
             document_id=request.document_id,
             user_id=user_id
         )
@@ -3270,7 +4200,8 @@ async def create_flashcard_deck_endpoint(
 
     else:
 
-        chunks = get_subject_chunks(
+        chunks = await run_in_threadpool(
+            get_subject_chunks,
             subject_id=request.subject_id,
             user_id=user_id
         )
@@ -3296,7 +4227,8 @@ async def create_flashcard_deck_endpoint(
         or f"Flashcards - {source_label}"
     )
 
-    deck = create_flashcard_deck(
+    deck = await run_in_threadpool(
+        create_flashcard_deck,
         user_id=user_id,
         subject_id=request.subject_id,
         document_id=request.document_id,
@@ -3322,13 +4254,15 @@ def list_flashcard_decks(
     document_id: int | None = None,
     user_id: int = Depends(
         get_current_user_id
-    )
+    ),
+    user_timezone: tzinfo = Depends(get_timezone)
 ):
 
     try:
 
         decks = get_flashcard_decks(
             user_id=user_id,
+            day_end=end_of_day(datetime.now(timezone.utc), user_timezone),
             subject_id=subject_id,
             document_id=document_id
         )
@@ -3338,10 +4272,13 @@ def list_flashcard_decks(
             "decks": decks
         }
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not retrieve flashcard decks")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not retrieve flashcard decks: {str(e)}"
+            detail="Could not retrieve flashcard decks. Please try again."
         )
 
 
@@ -3354,7 +4291,8 @@ def view_flashcard_deck(
     deck_id: int,
     user_id: int = Depends(
         get_current_user_id
-    )
+    ),
+    user_timezone: tzinfo = Depends(get_timezone)
 ):
 
     deck = get_flashcard_deck(
@@ -3368,7 +4306,10 @@ def view_flashcard_deck(
             detail="Flashcard deck not found."
         )
 
-    deck["cards"] = get_flashcards(deck_id)
+    deck["cards"] = get_flashcards(
+        deck_id,
+        day_end=end_of_day(datetime.now(timezone.utc), user_timezone)
+    )
 
     return {"deck": deck}
 
@@ -3406,15 +4347,18 @@ def remove_flashcard_deck(
     except HTTPException:
         raise
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not delete flashcard deck")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not delete flashcard deck: {str(e)}"
+            detail="Could not delete flashcard deck. Please try again."
         )
 
 
 # ============================================================
-# MARK FLASHCARD KNOWN/UNKNOWN - PROTECTED
+# REVIEW A FLASHCARD (KNOWN/UNKNOWN + SM-2) - PROTECTED
 # ============================================================
 
 @app.patch("/flashcards/{deck_id}/cards/{card_id}")
@@ -3424,16 +4368,19 @@ def update_flashcard_status(
     request: FlashcardStatusRequest,
     user_id: int = Depends(
         get_current_user_id
-    )
+    ),
+    user_timezone: tzinfo = Depends(get_timezone)
 ):
 
     try:
 
-        card = set_flashcard_known(
+        card = review_flashcard(
             card_id=card_id,
             deck_id=deck_id,
             user_id=user_id,
-            is_known=request.is_known
+            is_known=request.is_known,
+            now=datetime.now(timezone.utc),
+            timezone=user_timezone
         )
 
         if not card:
@@ -3441,6 +4388,8 @@ def update_flashcard_status(
                 status_code=404,
                 detail="Flashcard not found."
             )
+
+        log_activity(user_id, "flashcard_review", user_timezone)
 
         return {
             "message": "Flashcard updated successfully",
@@ -3450,10 +4399,13 @@ def update_flashcard_status(
     except HTTPException:
         raise
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not update flashcard")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not update flashcard: {str(e)}"
+            detail="Could not update flashcard. Please try again."
         )
 
 
@@ -3483,7 +4435,8 @@ async def start_exam(
         min(request.num_questions, EXAM_MAX_QUESTIONS)
     )
 
-    subject = get_subject(
+    subject = await run_in_threadpool(
+        get_subject,
         subject_id=request.subject_id,
         user_id=user_id
     )
@@ -3494,7 +4447,8 @@ async def start_exam(
             detail="Subject not found or does not belong to you."
         )
 
-    chunks = get_subject_chunks(
+    chunks = await run_in_threadpool(
+        get_subject_chunks,
         subject_id=request.subject_id,
         user_id=user_id
     )
@@ -3513,7 +4467,8 @@ async def start_exam(
     num_mcq = max(1, round(num_questions * 0.8))
     num_written = num_questions - num_mcq
 
-    weak_topics = get_weak_topics(
+    weak_topics = await run_in_threadpool(
+        get_weak_topics,
         user_id=user_id,
         subject_id=request.subject_id,
         limit=5
@@ -3534,14 +4489,16 @@ async def start_exam(
         focus_topics=focus_topics
     )
 
-    quiz = create_quiz(
+    quiz = await run_in_threadpool(
+        create_quiz,
         user_id=user_id,
         subject_id=request.subject_id,
         document_id=None,
         title=f"Exam - {subject['name']}",
         model_used=model_used,
         questions=questions,
-        is_exam=True
+        is_exam=True,
+        time_limit_minutes=request.time_limit_minutes
     )
 
     return {
@@ -3560,12 +4517,16 @@ async def start_exam(
 def view_progress(
     user_id: int = Depends(
         get_current_user_id
-    )
+    ),
+    user_timezone: tzinfo = Depends(get_timezone)
 ):
 
     try:
 
-        overview = get_progress_overview(user_id)
+        overview = get_progress_overview(
+            user_id,
+            day_end=end_of_day(datetime.now(timezone.utc), user_timezone)
+        )
 
         recent_attempts = get_recent_quiz_attempts(
             user_id=user_id,
@@ -3583,13 +4544,17 @@ def view_progress(
             "overview": overview,
             "recent_attempts": recent_attempts,
             "subject_breakdown": subject_breakdown,
-            "weak_topics": weak_topics
+            "weak_topics": weak_topics,
+            "activity": activity_summary(user_id, user_timezone)
         }
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not load progress")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not load progress: {str(e)}"
+            detail="Could not load progress. Please try again."
         )
 
 
@@ -3638,7 +4603,10 @@ def add_saved_question(
             question=question,
             answer=answer,
             citations=(
-                [citation.model_dump() for citation in request.citations]
+                [
+                    citation.model_dump(exclude_none=True)
+                    for citation in request.citations
+                ]
                 if request.citations
                 else None
             )
@@ -3654,10 +4622,13 @@ def add_saved_question(
             "saved_question": saved_question
         }
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not save question")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not save question: {str(e)}"
+            detail="Could not save question. Please try again."
         )
 
 
@@ -3685,10 +4656,13 @@ def list_saved_questions(
             "saved_questions": saved_questions
         }
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not retrieve saved questions")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not retrieve saved questions: {str(e)}"
+            detail="Could not retrieve saved questions. Please try again."
         )
 
 
@@ -3725,10 +4699,13 @@ def remove_saved_question(
     except HTTPException:
         raise
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not remove saved question")
+
         raise HTTPException(
             status_code=500,
-            detail=f"Could not remove saved question: {str(e)}"
+            detail="Could not remove saved question. Please try again."
         )
 
 
@@ -3761,14 +4738,13 @@ def list_documents(
         }
 
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not retrieve documents")
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                "Could not retrieve documents: "
-                f"{str(e)}"
-            )
+            detail="Could not retrieve documents. Please try again."
         )
 
 
@@ -3828,14 +4804,13 @@ def remove_document(
         raise
 
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not delete document")
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                "Could not delete document: "
-                f"{str(e)}"
-            )
+            detail="Could not delete document. Please try again."
         )
 
 
@@ -3870,14 +4845,13 @@ def clear_documents(
         }
 
 
-    except Exception as e:
+    except Exception:
+
+        logger.exception("Could not clear knowledge base")
 
         raise HTTPException(
             status_code=500,
-            detail=(
-                "Could not clear knowledge base: "
-                f"{str(e)}"
-            )
+            detail="Could not clear knowledge base. Please try again."
         )
 
 # ============================================================

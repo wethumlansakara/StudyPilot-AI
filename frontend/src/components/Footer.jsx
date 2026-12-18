@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { Mail } from "lucide-react";
 
+import { playIntro } from "../lib/intro";
 import Logo from "./Logo";
 import { GithubIcon, LinkedinIcon } from "./BrandIcons";
 import {
@@ -12,102 +13,59 @@ import {
 } from "../config/profile";
 
 const LINKS = [
-  { label: "Dashboard", path: "/dashboard" },
-  { label: "Subjects", path: "/subjects" },
-  { label: "Study Materials", path: "/materials" },
-  { label: "AI Assistant", path: "/ai-assistant" },
-  { label: "Progress", path: "/progress" },
-  { label: "About Us", path: "/about" },
-  { label: "Contact Us", path: "/contact" },
+  { label: "About", path: "/about" },
+  { label: "Contact", path: "/contact" },
 ];
 
+const SOCIALS = [
+  { label: "Email", href: `mailto:${CONTACT_EMAIL}`, icon: Mail },
+  { label: "LinkedIn", href: LINKEDIN_URL, icon: LinkedinIcon },
+  { label: "GitHub", href: GITHUB_URL, icon: GithubIcon },
+];
+
+// Footer for the pages outside the workspace
 function Footer() {
   return (
-    <footer className="border-t border-border bg-page">
-      <div className="mx-auto max-w-7xl px-6 py-12">
-
-        <div className="flex flex-col gap-10 sm:flex-row sm:justify-between">
-
-          <div className="max-w-sm">
-            <Logo size="sm" />
-
-            <p className="mt-4 text-sm text-foreground-soft">
-              Your AI-powered study assistant. Upload lecture materials,
-              organize them by subject, and study smarter with AI grounded
-              in your own content.
-            </p>
-          </div>
-
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
-              Navigate
-            </p>
-
-            <ul className="mt-4 grid grid-cols-2 gap-x-8 gap-y-2 sm:grid-cols-1">
-              {LINKS.map((link) => (
-                <li key={link.path}>
-                  <Link
-                    to={link.path}
-                    className="text-sm text-foreground-soft transition hover:text-indigo-500"
-                  >
-                    {link.label}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
-              Contact
-            </p>
-
-            <p className="mt-4 text-sm font-semibold text-foreground">
-              {AUTHOR_NAME}
-            </p>
-
-            <p className="text-xs text-muted-foreground">
-              {AUTHOR_TITLE}
-            </p>
-
-            <div className="mt-4 flex items-center gap-3">
-              <a
-                href={`mailto:${CONTACT_EMAIL}`}
-                aria-label="Email"
-                title={CONTACT_EMAIL}
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-border text-foreground-soft transition hover:bg-hover hover:text-indigo-500"
-              >
-                <Mail size={16} />
-              </a>
-
-              <a
-                href={LINKEDIN_URL}
-                target="_blank"
-                rel="noreferrer"
-                aria-label="LinkedIn"
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-border text-foreground-soft transition hover:bg-hover hover:text-indigo-500"
-              >
-                <LinkedinIcon size={16} />
-              </a>
-
-              <a
-                href={GITHUB_URL}
-                target="_blank"
-                rel="noreferrer"
-                aria-label="GitHub"
-                className="flex h-9 w-9 items-center justify-center rounded-lg border border-border text-foreground-soft transition hover:bg-hover hover:text-indigo-500"
-              >
-                <GithubIcon size={16} />
-              </a>
-            </div>
-          </div>
-
+    <footer className="border-t border-border bg-rail">
+      <div className="mx-auto flex max-w-6xl flex-col gap-6 px-5 py-10 sm:px-8 md:flex-row md:items-center md:justify-between">
+        <div>
+          <Logo />
+          <p className="mt-3 text-sm text-muted-foreground">
+            © 2026 StudyPilot AI. Built by {AUTHOR_NAME}, {AUTHOR_TITLE}.
+          </p>
         </div>
 
-        <div className="mt-10 border-t border-border pt-6 text-sm text-muted-foreground">
-          © 2026 StudyPilot AI
-        </div>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+          {LINKS.map((link) => (
+            <Link key={link.path} to={link.path} className="font-semibold underline-offset-4 hover:underline">
+              {link.label}
+            </Link>
+          ))}
 
+          <button type="button" onClick={playIntro} className="font-semibold underline-offset-4 hover:underline">
+            Replay intro
+          </button>
+
+          <div className="flex">
+            {SOCIALS.map((social) => {
+              const Icon = social.icon;
+              const external = social.href.startsWith("http");
+
+              return (
+                <a
+                  key={social.label}
+                  href={social.href}
+                  target={external ? "_blank" : undefined}
+                  rel={external ? "noreferrer" : undefined}
+                  aria-label={social.label}
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-foreground-soft transition-colors hover:bg-foreground/5 hover:text-foreground"
+                >
+                  <Icon size={19} />
+                </a>
+              );
+            })}
+          </div>
+        </div>
       </div>
     </footer>
   );

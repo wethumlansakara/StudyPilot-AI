@@ -1,16 +1,35 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bookmark, ChevronDown, Search, Trash2 } from "lucide-react";
+import { AnimatePresence, m } from "framer-motion";
+import {
+  Bookmark,
+  Bot,
+  ChevronDown,
+  Eye,
+  EyeOff,
+  FileText,
+  GraduationCap,
+  Trash2,
+} from "lucide-react";
 
 import { deleteSavedQuestion, getSavedQuestions } from "../api/api";
-import Navbar from "../components/Navbar";
-import Footer from "../components/Footer";
+import CitationViewer from "../components/CitationViewer";
 import EmptyState from "../components/EmptyState";
 import MarkdownContent from "../components/MarkdownContent";
+import PageBody from "../components/PageBody";
+import PageHeader from "../components/PageHeader";
+import Alert from "../components/ui/Alert";
+import CopyButton from "../components/ui/CopyButton";
+import FilterPill from "../components/ui/FilterPill";
+import IconButton from "../components/ui/IconButton";
+import SearchField from "../components/ui/SearchField";
+import Segmented from "../components/ui/Segmented";
+import { formatDate, subjectAccent } from "../components/ui/helpers";
+import { confirmAction } from "../lib/confirm";
 
-const SOURCE_LABELS = {
-  ai_chat: "AI Chat",
-  quiz: "Quiz",
+const SOURCES = {
+  ai_chat: { label: "AI chat", icon: Bot },
+  quiz: { label: "Quiz", icon: GraduationCap },
 };
 
 // Sentinel filter value for bookmarks that aren't linked to a subject
@@ -23,10 +42,15 @@ function SavedQuestions() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  const [sourceFilter, setSourceFilter] = useState("all");
   const [subjectFilter, setSubjectFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [expandedIds, setExpandedIds] = useState(() => new Set());
   const [removingId, setRemovingId] = useState(null);
+
+  // Cited page open in the side viewer
+  const [viewing, setViewing] = useState(null);
+  const closeViewer = useCallback(() => setViewing(null), []);
 
   useEffect(() => {
     async function loadSavedQuestions() {
@@ -66,10 +90,23 @@ function SavedQuestions() {
 
   const hasUnlinked = items.some((item) => !item.subject_id);
 
+  const sourceOptions = [
+    { value: "all", label: "All", count: items.length },
+    ...Object.entries(SOURCES).map(([value, { label }]) => ({
+      value,
+      label,
+      count: items.filter((item) => item.source_type === value).length,
+    })),
+  ];
+
   const filteredItems = useMemo(() => {
     const term = search.trim().toLowerCase();
 
     return items.filter((item) => {
+      if (sourceFilter !== "all" && item.source_type !== sourceFilter) {
+        return false;
+      }
+
       if (subjectFilter === NO_SUBJECT && item.subject_id) {
         return false;
       }
@@ -90,7 +127,9 @@ function SavedQuestions() {
         .filter(Boolean)
         .some((text) => text.toLowerCase().includes(term));
     });
-  }, [items, subjectFilter, search]);
+  }, [items, sourceFilter, subjectFilter, search]);
+
+  const allShown = filteredItems.length > 0 && filteredItems.every((item) => expandedIds.has(item.id));
 
   function toggleExpanded(itemId) {
     setExpandedIds((current) => {
@@ -107,9 +146,11 @@ function SavedQuestions() {
   }
 
   async function handleRemove(item) {
-    const confirmed = window.confirm(
-      "Remove this question from Saved Questions?"
-    );
+    const confirmed = await confirmAction({
+      title: "Remove this question?",
+      text: "It leaves your saved questions. You can save it again from where you found it.",
+      action: "Remove",
+    });
 
     if (!confirmed) {
       return;
@@ -134,200 +175,217 @@ function SavedQuestions() {
     }
   }
 
-  function formatDate(value) {
-    if (!value) {
-      return "";
-    }
+  function resetFilters() {
+    setSourceFilter("all");
+    setSubjectFilter("all");
+    setSearch("");
+  }
 
-    return new Date(value).toLocaleDateString();
+  function renderItem(item) {
+    const expanded = expandedIds.has(item.id);
+    const source = SOURCES[item.source_type] || SOURCES.ai_chat;
+    const SourceIcon = source.icon;
+
+    return (
+      <m.li
+        key={item.id}
+        layout="position"
+        exit={{ opacity: 0, x: -60, transition: { duration: 0.22 } }}
+        className="panel"
+      >
+        <div className="flex items-start gap-1 pr-2 sm:pr-3">
+          <button
+            type="button"
+            onClick={() => toggleExpanded(item.id)}
+            aria-expanded={expanded}
+            className="group flex min-w-0 flex-1 items-start gap-4 rounded-[1.25rem] py-5 pl-4 text-left sm:pl-6"
+          >
+            <span className="min-w-0 flex-1">
+              <span className={`block break-words font-display text-lg font-bold leading-snug sm:text-xl ${expanded ? "" : "line-clamp-2"}`}>
+                {item.question}
+              </span>
+              <span className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[15px] text-foreground-soft">
+                <span className="flex items-center gap-1.5">
+                  <SourceIcon size={16} className="text-muted-foreground" />
+                  {source.label}
+                </span>
+                {item.subject_id && (
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span aria-hidden="true" className={`h-2.5 w-2.5 shrink-0 rounded-full ${subjectAccent(item.subject_id).dot}`} />
+                    <span className="truncate">{item.subject_name}</span>
+                  </span>
+                )}
+                <span className="text-muted-foreground">{formatDate(item.created_at)}</span>
+              </span>
+            </span>
+
+            <m.span
+              animate={{ rotate: expanded ? 180 : 0 }}
+              transition={{ type: "spring", stiffness: 300, damping: 24 }}
+              className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors group-hover:bg-foreground/7 group-hover:text-foreground"
+            >
+              <ChevronDown size={21} />
+            </m.span>
+          </button>
+
+          <IconButton
+            icon={Trash2}
+            tone="danger"
+            label="Remove from saved"
+            onClick={() => handleRemove(item)}
+            disabled={removingId === item.id}
+            className="mt-5"
+          />
+        </div>
+
+        <AnimatePresence initial={false}>
+          {expanded && (
+            <m.div
+              key="answer"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: "auto", opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ type: "spring", stiffness: 300, damping: 34 }}
+              className="overflow-hidden"
+            >
+              <div className="border-t border-border px-4 pb-3 pt-5 sm:px-6">
+                <MarkdownContent content={item.answer} className="max-w-[72ch]" />
+
+                {item.citations?.length > 0 && (
+                  <div className="mt-5 flex flex-wrap gap-2">
+                    {item.citations.map((citation, index) => (
+                      <button
+                        key={index}
+                        type="button"
+                        onClick={() => setViewing(citation)}
+                        disabled={!citation.document_id}
+                        className="inline-flex h-9 max-w-full items-center gap-2 rounded-full bg-marker px-3.5 text-sm font-semibold text-ink transition hover:shadow-[0_0_0_4px_rgb(255_221_74/0.35)] disabled:pointer-events-none"
+                      >
+                        <FileText size={15} className="shrink-0" />
+                        <span className="truncate">{citation.filename}</span>
+                        <span className="shrink-0 font-normal">page {citation.page}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="-ml-3 mt-2">
+                  <CopyButton text={`${item.question}\n\n${item.answer}`} />
+                </div>
+              </div>
+            </m.div>
+          )}
+        </AnimatePresence>
+      </m.li>
+    );
   }
 
   return (
-    <div className="min-h-screen bg-page text-foreground">
-      <Navbar />
+    <div>
+      <PageHeader
+        width="max-w-5xl"
+        title="Saved questions"
+        description="Answer each one in your head, then open it to check."
+      />
 
-      {/* Main */}
-      <main className="mx-auto max-w-4xl px-4 py-10 sm:px-6">
-
-        <p className="text-sm font-semibold uppercase tracking-widest text-indigo-500">
-          Saved Questions
-        </p>
-
-        <h2 className="mt-2 text-3xl font-bold">
-          Your Bookmarked Questions
-        </h2>
-
-        <p className="mt-2 text-foreground-soft">
-          Questions you saved from AI chats and quiz reviews, ready to revise.
-        </p>
-
-        {error && (
-          <div className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-            {error}
-          </div>
-        )}
+      <PageBody width="max-w-5xl">
+        {error && <Alert className="mb-6">{error}</Alert>}
 
         {loading ? (
-          <p className="mt-8 text-foreground-soft">
-            Loading your saved questions...
-          </p>
-        ) : items.length === 0 ? (
-          <div className="mt-8">
-            <EmptyState
-              icon={Bookmark}
-              title="No saved questions yet"
-              description="Use the Save button on an AI answer or on a quiz question after you submit, and it will appear here."
-              actionLabel="Ask StudyPilot AI"
-              onAction={() => navigate("/ai-assistant")}
-            />
+          <div className="space-y-3" aria-busy="true">
+            <div className="skeleton h-12" />
+            {[0, 1, 2].map((index) => (
+              <div key={index} className="skeleton h-26" />
+            ))}
           </div>
+        ) : items.length === 0 ? (
+          <EmptyState
+            icon={Bookmark}
+            title="No saved questions yet"
+            description="Use Save on an AI answer, or on a quiz question after you submit, and it will appear here."
+            actionLabel="Ask the AI tutor"
+            onAction={() => navigate("/ai-assistant")}
+          />
         ) : (
           <>
-
-            {/* Filters */}
-            <div className="mt-8 flex flex-col gap-3 rounded-2xl border border-border bg-surface p-5 sm:flex-row">
-
-              <div className="relative flex-1">
-                <Search
-                  size={16}
-                  className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground"
-                />
-
-                <input
-                  type="search"
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  placeholder="Search questions and answers..."
-                  className="w-full rounded-xl border border-border bg-page py-3 pl-10 pr-4 text-sm text-foreground outline-none placeholder:text-muted-foreground"
-                />
+            <div className="space-y-4">
+              <div className="flex flex-col gap-3 md:flex-row">
+                <SearchField value={search} onChange={setSearch} label="Search questions and answers" className="flex-1" />
+                <Segmented label="Where it was saved" options={sourceOptions} value={sourceFilter} onChange={setSourceFilter} className="shrink-0" />
               </div>
 
-              <select
-                value={subjectFilter}
-                onChange={(event) => setSubjectFilter(event.target.value)}
-                className="rounded-xl border border-border bg-page px-4 py-3 text-sm text-foreground outline-none sm:w-56"
-              >
-                <option value="all">All subjects</option>
+              {subjectOptions.length + (hasUnlinked ? 1 : 0) > 1 && (
+                <div role="group" aria-label="Filter by subject" className="chip-row">
+                  <FilterPill
+                    layoutId="saved-subject-pill"
+                    active={subjectFilter === "all"}
+                    onClick={() => setSubjectFilter("all")}
+                  >
+                    All subjects
+                  </FilterPill>
 
-                {subjectOptions.map(([id, name]) => (
-                  <option key={id} value={String(id)}>
-                    {name}
-                  </option>
-                ))}
+                  {subjectOptions.map(([id, name]) => (
+                    <FilterPill
+                      key={id}
+                      layoutId="saved-subject-pill"
+                      dot={subjectAccent(id).dot}
+                      active={subjectFilter === String(id)}
+                      onClick={() => setSubjectFilter(String(id))}
+                    >
+                      {name}
+                    </FilterPill>
+                  ))}
 
-                {hasUnlinked && (
-                  <option value={NO_SUBJECT}>No subject</option>
-                )}
-              </select>
-
+                  {hasUnlinked && (
+                    <FilterPill
+                      layoutId="saved-subject-pill"
+                      active={subjectFilter === NO_SUBJECT}
+                      onClick={() => setSubjectFilter(NO_SUBJECT)}
+                    >
+                      No subject
+                    </FilterPill>
+                  )}
+                </div>
+              )}
             </div>
 
-            <p className="mt-4 text-sm text-muted-foreground">
-              Showing {filteredItems.length} of {items.length} saved question{items.length === 1 ? "" : "s"}
-            </p>
-
-            {/* List */}
             {filteredItems.length === 0 ? (
-              <div className="mt-4 rounded-xl border border-border bg-surface-muted/50 px-5 py-8 text-center text-sm text-muted-foreground">
-                No saved questions match your filters.
+              <div className="py-12 text-center text-lg text-foreground-soft">
+                No saved questions match.
+                <button type="button" onClick={resetFilters} className="ml-3 font-semibold text-brand-500 underline underline-offset-4">
+                  Clear filters
+                </button>
               </div>
             ) : (
-              <div className="mt-4 space-y-3">
-                {filteredItems.map((item) => {
-                  const expanded = expandedIds.has(item.id);
+              <>
+                <div className="mb-3 mt-6 flex items-center justify-between gap-4">
+                  <p className="text-foreground-soft" aria-live="polite">
+                    {filteredItems.length === items.length
+                      ? `${items.length} question${items.length === 1 ? "" : "s"}`
+                      : `${filteredItems.length} of ${items.length} questions`}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedIds(allShown ? new Set() : new Set(filteredItems.map((item) => item.id)))}
+                    className="flex h-10 items-center gap-2 rounded-full px-3.5 font-semibold text-foreground-soft transition-colors hover:bg-foreground/7 hover:text-foreground"
+                  >
+                    {allShown ? <EyeOff size={17} /> : <Eye size={17} />}
+                    {allShown ? "Hide answers" : "Show all answers"}
+                  </button>
+                </div>
 
-                  return (
-                    <article
-                      key={item.id}
-                      className="rounded-2xl border border-border bg-surface"
-                    >
-
-                      <div className="flex items-start gap-3 p-5">
-
-                        <button
-                          type="button"
-                          onClick={() => toggleExpanded(item.id)}
-                          aria-expanded={expanded}
-                          className="flex min-w-0 flex-1 items-start gap-3 text-left"
-                        >
-                          <ChevronDown
-                            size={18}
-                            className={`mt-0.5 shrink-0 text-muted-foreground transition-transform ${
-                              expanded ? "rotate-180" : ""
-                            }`}
-                          />
-
-                          <div className="min-w-0">
-                            <p
-                              className={`font-medium text-foreground ${
-                                expanded ? "" : "line-clamp-2"
-                              }`}
-                            >
-                              {item.question}
-                            </p>
-
-                            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                              <span className="rounded-full bg-indigo-500/10 px-2.5 py-0.5 font-medium text-indigo-500">
-                                {SOURCE_LABELS[item.source_type] || item.source_type}
-                              </span>
-
-                              <span className="text-muted-foreground">
-                                {item.subject_name || "No subject"}
-                              </span>
-
-                              <span className="text-muted-foreground">
-                                · {formatDate(item.created_at)}
-                              </span>
-                            </div>
-                          </div>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleRemove(item)}
-                          disabled={removingId === item.id}
-                          title="Remove bookmark"
-                          aria-label="Remove bookmark"
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border text-muted-foreground transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400 disabled:cursor-wait disabled:opacity-50"
-                        >
-                          <Trash2 size={16} />
-                        </button>
-
-                      </div>
-
-                      {expanded && (
-                        <div className="border-t border-border px-5 pb-5 pt-4">
-
-                          <MarkdownContent content={item.answer} />
-
-                          {item.citations?.length > 0 && (
-                            <div className="mt-4 flex flex-wrap gap-2">
-                              {item.citations.map((citation, index) => (
-                                <span
-                                  key={`${item.id}-${index}`}
-                                  className="rounded-full border border-border bg-surface-muted px-2.5 py-1 text-xs text-muted-foreground"
-                                >
-                                  {citation.filename} · p.{citation.page}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
-                        </div>
-                      )}
-
-                    </article>
-                  );
-                })}
-              </div>
+                <ul className="space-y-3">
+                  <AnimatePresence initial={false}>{filteredItems.map(renderItem)}</AnimatePresence>
+                </ul>
+              </>
             )}
-
           </>
         )}
+      </PageBody>
 
-      </main>
-
-      <Footer />
+      <AnimatePresence>
+        {viewing && <CitationViewer key="saved-viewer" citation={viewing} onClose={closeViewer} />}
+      </AnimatePresence>
     </div>
   );
 }

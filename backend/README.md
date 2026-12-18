@@ -27,7 +27,9 @@ Database tables and the `pgvector` extension are created automatically on startu
 |---|---|
 | `main.py` | All API routes |
 | `database.py` | All SQL queries and pgvector logic |
+| `study.py` | Flashcard scheduling (SM-2) and streak rules |
 | `auth.py` | JWT tokens + Argon2 password hashing |
+| `grant_admin.py` | Gives an existing account admin rights |
 | `.env.example` | Template for required environment variables |
 
 See the [root README](../README.md) for the full environment variable reference and overall architecture.

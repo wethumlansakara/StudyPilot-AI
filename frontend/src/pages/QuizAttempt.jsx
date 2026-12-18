@@ -1,16 +1,44 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { AnimatePresence, m } from "framer-motion";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Clock,
+  Flag,
+  PenLine,
+  Play,
+  RotateCcw,
+  Send,
+  X,
+} from "lucide-react";
 
 import {
   deleteSavedQuestion,
   getQuiz,
   getSavedQuestions,
   saveQuestion,
+  startTimedExam,
   submitQuizAttempt,
 } from "../api/api";
-import Navbar from "../components/Navbar";
+import { refreshStudyData } from "../api/queries";
+import Alert from "../components/ui/Alert";
+import Confetti from "../components/ui/Confetti";
+import Segmented from "../components/ui/Segmented";
+import PageBody from "../components/PageBody";
+import FocusHeader from "../components/shell/FocusHeader";
 import MarkdownContent from "../components/MarkdownContent";
 import BookmarkButton from "../components/BookmarkButton";
+import ExamTimer from "../components/ExamTimer";
+import TactileButton from "../components/ui/TactileButton";
+import ScoreRing from "../components/ui/ScoreRing";
+import Figures from "../components/ui/Figures";
+import Kbd from "../components/ui/Kbd";
+import { isTypingTarget, plural, TONE_TEXT } from "../components/ui/helpers";
+import { clearQuizDraft, loadQuizDraft, saveQuizDraft } from "../lib/quizDraft";
+
+const LETTERS = ["A", "B", "C", "D", "E", "F"];
 
 // Markdown answer stored with a bookmarked quiz question, so it
 // still makes sense on its own in Saved Questions.
@@ -34,6 +62,77 @@ function buildSavedAnswer(question, breakdown) {
   return parts.join("\n\n");
 }
 
+// "2 questions are unanswered and 1 is flagged"
+function unfinishedText(unanswered, flagged) {
+  const parts = [];
+
+  if (unanswered > 0) {
+    parts.push(`${plural(unanswered, "question")} ${unanswered === 1 ? "is" : "are"} still unanswered`);
+  }
+
+  if (flagged > 0) {
+    parts.push(
+      `${unanswered > 0 ? flagged : plural(flagged, "question")} ${flagged === 1 ? "is" : "are"} flagged for review`
+    );
+  }
+
+  return parts.join(" and ");
+}
+
+function resultHeadline(score) {
+  if (score === null || score === undefined) return "Submitted for self-review";
+  if (score >= 90) return "Outstanding!";
+  if (score >= 70) return "Strong result";
+  if (score >= 40) return "Getting there";
+  return "Keep practising";
+}
+
+// How each kind of reviewed question looks
+const STATUS = {
+  correct: { label: "Correct", icon: Check, badge: "bg-emerald-700 text-white", text: TONE_TEXT.great },
+  incorrect: { label: "Incorrect", icon: X, badge: "bg-rose-600 text-white", text: TONE_TEXT.low },
+  written: { label: "Check it yourself", icon: PenLine, badge: "bg-primary text-white", text: "text-brand-500" },
+};
+
+function statusOf(breakdown) {
+  if (breakdown.is_correct === true) return "correct";
+  if (breakdown.is_correct === false) return "incorrect";
+  return "written";
+}
+
+// Multiple-choice option; the letter is the key that picks it
+function OptionCard({ letter, text, selected, onSelect }) {
+  return (
+    <m.button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={onSelect}
+      whileTap={{ scale: 0.985 }}
+      transition={{ type: "spring", stiffness: 500, damping: 28 }}
+      className={`group flex w-full items-center gap-4 rounded-2xl border-2 p-3.5 text-left transition-colors sm:gap-5 sm:p-4 ${
+        selected
+          ? "border-brand-500 bg-brand-500/10"
+          : "border-border hover:border-brand-400 hover:bg-hover"
+      }`}
+    >
+      <span
+        className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border-2 font-display text-lg font-bold transition-[translate,box-shadow,background-color] duration-100 ${
+          selected
+            ? "translate-y-[3px] border-primary bg-primary text-white"
+            : "border-border bg-surface text-foreground-soft shadow-[0_3px_0_var(--color-step-edge)] group-hover:text-foreground"
+        }`}
+      >
+        {letter}
+      </span>
+
+      <span className="min-w-0 break-words text-lg leading-snug text-foreground">
+        {text}
+      </span>
+    </m.button>
+  );
+}
+
 function QuizAttempt() {
   const navigate = useNavigate();
   const { subjectId, quizId } = useParams();
@@ -42,8 +141,22 @@ function QuizAttempt() {
   const [answers, setAnswers] = useState({});
   const [result, setResult] = useState(null);
 
+  const [current, setCurrent] = useState(0);
+  const [slideDirection, setSlideDirection] = useState(1);
+  const [confirmingSubmit, setConfirmingSubmit] = useState(false);
+  const [restored, setRestored] = useState(false);
+  const [flagged, setFlagged] = useState([]);
+
+  // Timed exams: when the running one ends, as a Date.now() time. Until
+  // it's started there is no deadline and the questions aren't shown.
+  const [deadline, setDeadline] = useState(null);
+  const [timeUp, setTimeUp] = useState(false);
+  const [starting, setStarting] = useState(false);
+
   const [loading, setLoading] = useState(true);
+  const [reviewFilter, setReviewFilter] = useState("all");
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState("");
 
   // question text -> saved question id, so bookmarks made in an
@@ -52,6 +165,24 @@ function QuizAttempt() {
   const [savingQuestionId, setSavingQuestionId] = useState(null);
   const [saveError, setSaveError] = useState("");
 
+  // Show a quiz with whatever was answered before, as it was left
+  function openQuiz(loaded) {
+    const draft = loadQuizDraft(loaded);
+    const hasAnswers = Object.keys(draft?.answers || {}).length > 0;
+    const secondsLeft = loaded.seconds_remaining;
+
+    // An exam that ran out while this page was closed is handed in if
+    // anything was answered. If not, it can simply be started again.
+    const running = secondsLeft > 0 || (secondsLeft === 0 && hasAnswers);
+
+    setQuiz(loaded);
+    setAnswers(draft?.answers || {});
+    setFlagged(draft?.flagged || []);
+    setCurrent(draft?.current || 0);
+    setDeadline(running ? Date.now() + secondsLeft * 1000 : null);
+    setRestored(hasAnswers);
+  }
+
   useEffect(() => {
     async function loadQuiz() {
       try {
@@ -59,7 +190,7 @@ function QuizAttempt() {
 
         const data = await getQuiz(quizId);
 
-        setQuiz(data.quiz);
+        openQuiz(data.quiz);
       } catch (err) {
         setError(
           err.message ||
@@ -89,25 +220,93 @@ function QuizAttempt() {
       .catch(() => {});
   }, [subjectId]);
 
+  // Keep unfinished answers in this browser until they're submitted
+  useEffect(() => {
+    if (!quiz || result) {
+      return;
+    }
+
+    if (flagged.length > 0 || Object.values(answers).some((answer) => answer.trim())) {
+      saveQuizDraft(quiz.id, { answers, current, flagged, startedAt: quiz.started_at });
+    } else {
+      clearQuizDraft(quiz.id);
+    }
+  }, [quiz, result, answers, current, flagged]);
+
+  const isTimed = Boolean(quiz?.time_limit_minutes);
+  const waitingToStart = isTimed && deadline === null && !result;
+  const questions = (!waitingToStart && quiz?.questions) || [];
+  const question = questions[current];
+
+  const isAnswered = (item) => Boolean((answers[item.id] || "").trim());
+  const answeredCount = questions.filter(isAnswered).length;
+  const unansweredCount = questions.length - answeredCount;
+
   function setAnswer(questionId, value) {
-    setAnswers((current) => ({
-      ...current,
+    setAnswers((existing) => ({
+      ...existing,
       [questionId]: value,
     }));
   }
 
-  async function handleSubmit() {
-    if (!quiz) {
+  function toggleFlag(questionId) {
+    setFlagged((existing) =>
+      existing.includes(questionId)
+        ? existing.filter((id) => id !== questionId)
+        : [...existing, questionId]
+    );
+  }
+
+  function goTo(index) {
+    if (index < 0 || index >= questions.length || index === current) {
       return;
     }
+
+    setSlideDirection(index > current ? 1 : -1);
+    setCurrent(index);
+    setConfirmingSubmit(false);
+  }
+
+  async function handleStart() {
+    try {
+      setStarting(true);
+      setError("");
+
+      const data = await startTimedExam(quizId);
+
+      openQuiz(data.quiz);
+    } catch (err) {
+      setError(err.message || "Could not start the exam.");
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  function handleTimeUp() {
+    setTimeUp(true);
+    handleSubmit(true);
+  }
+
+  async function handleSubmit(force = false) {
+    // The clock can run out while a submit is already on its way
+    if (!quiz || submittingRef.current) {
+      return;
+    }
+
+    if ((unansweredCount > 0 || flagged.length > 0) && !force) {
+      setConfirmingSubmit(true);
+      return;
+    }
+
+    submittingRef.current = true;
 
     try {
       setSubmitting(true);
       setError("");
 
-      const payload = quiz.questions.map((question) => ({
-        question_id: question.id,
-        answer: answers[question.id] || "",
+      const payload = quiz.questions.map((item) => ({
+        question_id: item.id,
+        answer: answers[item.id] || "",
       }));
 
       const data = await submitQuizAttempt(
@@ -115,15 +314,33 @@ function QuizAttempt() {
         payload
       );
 
+      clearQuizDraft(quiz.id);
+      setRestored(false);
       setResult(data.attempt);
+      setDeadline(null);
+      refreshStudyData();
+      setConfirmingSubmit(false);
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err) {
       setError(
         err.message ||
           "Could not submit quiz attempt."
       );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
+  }
+
+  function handleRetake() {
+    setResult(null);
+    setReviewFilter("all");
+    setAnswers({});
+    setFlagged([]);
+    setTimeUp(false);
+    setCurrent(0);
+    setSlideDirection(1);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function breakdownFor(questionId) {
@@ -132,36 +349,36 @@ function QuizAttempt() {
     );
   }
 
-  async function handleToggleSave(question, breakdown) {
+  async function handleToggleSave(item, breakdown) {
     if (savingQuestionId !== null) {
       return;
     }
 
-    const questionText = question.question.trim();
+    const questionText = item.question.trim();
     const existingId = savedIds[questionText];
 
     try {
-      setSavingQuestionId(question.id);
+      setSavingQuestionId(item.id);
       setSaveError("");
 
       if (existingId) {
         await deleteSavedQuestion(existingId);
 
-        setSavedIds((current) => {
-          const next = { ...current };
+        setSavedIds((existing) => {
+          const next = { ...existing };
           delete next[questionText];
           return next;
         });
       } else {
         const data = await saveQuestion({
           question: questionText,
-          answer: buildSavedAnswer(question, breakdown),
+          answer: buildSavedAnswer(item, breakdown),
           sourceType: "quiz",
           subjectId,
         });
 
-        setSavedIds((current) => ({
-          ...current,
+        setSavedIds((existing) => ({
+          ...existing,
           [questionText]: data.saved_question.id,
         }));
       }
@@ -175,233 +392,578 @@ function QuizAttempt() {
     }
   }
 
+  // 1-4 / A-D pick an option, F flags, ← / → move between questions, Enter
+  // goes on
+  useEffect(() => {
+    if (result || timeUp || !question) {
+      return undefined;
+    }
+
+    function handleKeyDown(event) {
+      if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) {
+        return;
+      }
+
+      // Enter on a button or link presses that instead
+      const goesOn =
+        event.key === "ArrowRight" ||
+        (event.key === "Enter" && !event.target.closest?.("button:not([role='radio']), a"));
+
+      if (goesOn) {
+        event.preventDefault();
+        goTo(current + 1);
+        return;
+      }
+
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        goTo(current - 1);
+        return;
+      }
+
+      const key = event.key.toUpperCase();
+
+      // F is also the sixth option's letter
+      if (key === "F" && !(question.options?.length > 5)) {
+        event.preventDefault();
+        toggleFlag(question.id);
+        return;
+      }
+
+      if (question.type !== "mcq") {
+        return;
+      }
+
+      const index = /^[1-9]$/.test(key)
+        ? Number(key) - 1
+        : LETTERS.indexOf(key);
+
+      if (index >= 0 && index < (question.options?.length || 0)) {
+        event.preventDefault();
+        setAnswer(question.id, question.options[index]);
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  });
+
+  const score = result?.score_percent ?? null;
+  const writtenCount = result ? result.total_questions - result.graded_questions : 0;
+  const incorrectCount = result ? result.graded_questions - result.correct_count : 0;
+  const isLast = current === questions.length - 1;
+
+  // Graded questions with their place in the quiz, for the review
+  const reviewed = result
+    ? questions
+        .map((item, index) => ({ item, number: index + 1, breakdown: breakdownFor(item.id) }))
+        .filter((entry) => entry.breakdown)
+        .map((entry) => ({ ...entry, status: statusOf(entry.breakdown) }))
+    : [];
+  const reviewFilters = [
+    { value: "all", label: "All", count: reviewed.length },
+    ...Object.entries({ incorrect: "Incorrect", correct: "Correct", written: "Written" })
+      .map(([value, label]) => ({ value, label, count: reviewed.filter((entry) => entry.status === value).length }))
+      .filter((option) => option.count > 0),
+  ];
+
   return (
-    <div className="min-h-screen bg-page text-foreground">
-      <Navbar />
+    <div className="workspace min-h-dvh overflow-x-clip bg-page text-foreground">
+      <FocusHeader
+        backTo={`/subjects/${subjectId}?tab=quizzes`}
+        backLabel="Back to subject"
+        title={quiz?.title || "Quiz"}
+        detail={quiz && `${quiz.is_exam ? "Practice exam" : "Practice quiz"}, ${plural(quiz.total_questions, "question")}`}
+      />
 
-      {/* Main */}
-      <main className="mx-auto max-w-4xl px-4 py-10 sm:px-6">
-
+      <PageBody width="max-w-3xl">
         {loading ? (
-          <p className="text-foreground-soft">
-            Loading quiz...
-          </p>
+          <div className="space-y-6" aria-busy="true">
+            <div className="skeleton h-20" />
+            <div className="skeleton h-96" />
+          </div>
         ) : error && !quiz ? (
-          <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-red-400">
-            {error}
+          <Alert>{error}</Alert>
+        ) : waitingToStart ? (
+          <m.section
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="panel px-5 py-10 text-center sm:px-10"
+          >
+            <Clock size={44} strokeWidth={1.6} className="mx-auto text-brand-500" />
+            <h2 className="mt-4 text-3xl font-extrabold sm:text-4xl">
+              {plural(quiz.total_questions, "question")}, {plural(quiz.time_limit_minutes, "minute")}
+            </h2>
+            <p className="mx-auto mt-3 max-w-md text-lg text-foreground-soft">
+              {quiz.expires_at && "Your last sitting ran out of time with nothing answered. "}
+              The clock starts when you do and keeps running if you leave. At zero, your answers are handed in for you.
+            </p>
+
+            {error && <Alert className="mt-6 text-left">{error}</Alert>}
+
+            <div className="mt-8">
+              <TactileButton size="lg" icon={Play} loading={starting} onClick={handleStart}>
+                Start the clock
+              </TactileButton>
+            </div>
+          </m.section>
+        ) : questions.length === 0 ? (
+          <div className="py-12 text-lg text-foreground-soft">
+            This quiz has no questions.
           </div>
         ) : (
           <>
 
-            <p className="text-sm font-semibold uppercase tracking-widest text-indigo-500">
-              {quiz.is_exam ? "Exam Mode" : "Practice Quiz"}
-            </p>
-
-            <h2 className="mt-2 text-3xl font-bold">
-              {quiz.title}
-            </h2>
-
-            <p className="mt-2 text-foreground-soft">
-              {quiz.questions.length} questions
-            </p>
-
             {error && (
-              <div className="mt-6 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-                {error}
-              </div>
+              <Alert className="mb-6">{error}</Alert>
             )}
 
-            {result && (
-              <div className="mt-6 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-5 py-4">
+            {timeUp && !result ? (
 
-                <p className="text-lg font-bold text-indigo-500">
-                  {result.score_percent !== null
-                    ? `Score: ${result.score_percent}% (${result.correct_count}/${result.graded_questions} correct)`
-                    : "This quiz has no auto-graded questions."}
+              /* ======================= Time's up ======================= */
+              <section role="status" className="panel px-5 py-12 text-center sm:px-10">
+                <h2 className="text-3xl font-extrabold sm:text-4xl">Time's up</h2>
+                <p className="mt-3 text-lg text-foreground-soft">
+                  {submitting ? "Handing in your answers..." : "Your answers are safe in this browser, but not handed in yet."}
                 </p>
+                {!submitting && (
+                  <div className="mt-8">
+                    <TactileButton icon={Send} onClick={() => handleSubmit(true)}>
+                      Hand in again
+                    </TactileButton>
+                  </div>
+                )}
+              </section>
 
-                {result.total_questions > result.graded_questions && (
-                  <p className="mt-1 text-sm text-indigo-500/80">
-                    {result.total_questions - result.graded_questions} written question(s) are not auto-graded — compare your answer with the model answer below.
-                  </p>
+            ) : !result ? (
+
+              /* ======================= Arena ======================= */
+              <>
+
+                {deadline !== null && (
+                  <ExamTimer
+                    key={deadline}
+                    deadline={deadline}
+                    totalSeconds={quiz.time_limit_minutes * 60}
+                    onExpire={handleTimeUp}
+                  />
                 )}
 
-                <p className="mt-1 text-sm text-indigo-500/80">
-                  Tip: save tricky questions to review them later in Saved Questions.
-                </p>
+                {restored && (
+                  <Alert tone="success" onDismiss={() => setRestored(false)} className="mb-6">
+                    Your unfinished answers are back. Carry on where you left off.
+                  </Alert>
+                )}
 
-              </div>
-            )}
+                {/* Progress + navigation */}
+                <div>
+                  <div className="flex items-baseline justify-between gap-4">
+                    <span className="font-display text-lg font-bold">
+                      Question {current + 1} of {questions.length}
+                    </span>
+                    <span className="text-foreground-soft">
+                      {answeredCount}/{questions.length} answered
+                      {flagged.length > 0 && `, ${flagged.length} flagged`}
+                    </span>
+                  </div>
 
-            {saveError && (
-              <div className="mt-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-400">
-                {saveError}
-              </div>
-            )}
-
-            <div className="mt-8 space-y-5">
-
-              {quiz.questions.map((question, index) => {
-                const breakdown = breakdownFor(question.id);
-
-                return (
                   <div
-                    key={question.id}
-                    className="rounded-2xl border border-border bg-surface p-6"
+                    role="progressbar"
+                    aria-label="Questions answered"
+                    aria-valuemin={0}
+                    aria-valuemax={questions.length}
+                    aria-valuenow={answeredCount}
+                    className="mt-3 h-3 overflow-hidden rounded-full bg-foreground/10"
                   >
+                    <m.div
+                      className="h-full rounded-full bg-marker"
+                      initial={false}
+                      animate={{ width: `${(answeredCount / questions.length) * 100}%` }}
+                      transition={{ type: "spring", stiffness: 200, damping: 24 }}
+                    />
+                  </div>
 
-                    <div className="flex items-start justify-between gap-3">
-
-                      <div>
-                        <p className="font-medium text-foreground">
-                          {index + 1}. {question.question}
-                        </p>
-
-                        {question.topic && (
-                          <p className="mt-1 text-xs text-indigo-500">
-                            {question.topic}
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-2">
-
-                        {breakdown && (
-                          <BookmarkButton
-                            saved={!!savedIds[question.question.trim()]}
-                            busy={savingQuestionId === question.id}
-                            onToggle={() =>
-                              handleToggleSave(question, breakdown)
-                            }
+                  <nav aria-label="Questions" className="mt-4 flex flex-wrap gap-1.5">
+                    {questions.map((item, index) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => goTo(index)}
+                        aria-label={`Question ${index + 1}${isAnswered(item) ? ", answered" : ""}${flagged.includes(item.id) ? ", flagged" : ""}`}
+                        aria-current={index === current ? "step" : undefined}
+                        className={`relative flex h-10 min-w-10 items-center justify-center rounded-xl font-semibold tabular-nums transition-colors ${
+                          index === current
+                            ? "text-white"
+                            : isAnswered(item)
+                            ? "bg-brand-500/15 text-brand-500"
+                            : "text-muted-foreground hover:bg-foreground/7"
+                        }`}
+                      >
+                        {index === current && (
+                          <m.span
+                            layoutId="quiz-current-pill"
+                            className="absolute inset-0 rounded-xl bg-primary"
+                            transition={{ type: "spring", stiffness: 420, damping: 32 }}
                           />
                         )}
+                        <span className="relative">{index + 1}</span>
+                        {flagged.includes(item.id) && (
+                          <span className="absolute -right-1 -top-1 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-amber-400 text-ink">
+                            <Flag size={10} fill="currentColor" />
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </nav>
+                </div>
 
-                        <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-xs uppercase tracking-wide text-muted-foreground">
-                          {question.type}
-                        </span>
+                {/* Question */}
+                <AnimatePresence mode="wait" custom={slideDirection} initial={false}>
+                  <m.section
+                    key={question.id}
+                    custom={slideDirection}
+                    initial={{ opacity: 0, x: slideDirection * 40 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: slideDirection * -40 }}
+                    transition={{ type: "spring", stiffness: 300, damping: 30 }}
+                    className="panel mt-6 p-5 sm:p-8"
+                  >
+                    <div className="mb-3 flex items-start justify-between gap-3">
+                      <p className="pt-2 text-foreground-soft">
+                        {question.type === "mcq" ? "Multiple choice" : "Written answer"}
+                        {question.topic && `, ${question.topic}`}
+                      </p>
 
-                      </div>
-
+                      <button
+                        type="button"
+                        aria-pressed={flagged.includes(question.id)}
+                        onClick={() => toggleFlag(question.id)}
+                        className={`flex h-10 shrink-0 items-center gap-2 rounded-xl px-3 font-semibold transition-colors ${
+                          flagged.includes(question.id)
+                            ? "bg-amber-400/20 text-amber-800 dark:text-amber-300"
+                            : "text-foreground-soft hover:bg-hover hover:text-foreground"
+                        }`}
+                      >
+                        <Flag size={16} fill={flagged.includes(question.id) ? "currentColor" : "none"} />
+                        {flagged.includes(question.id) ? "Flagged" : "Flag"}
+                      </button>
                     </div>
 
+                    <h2 className="break-words text-2xl font-bold leading-snug sm:text-[1.75rem]">
+                      {question.question}
+                    </h2>
+
                     {question.type === "mcq" ? (
-                      <div className="mt-4 space-y-2">
-
-                        {question.options.map((option) => {
-                          const isSelected =
-                            answers[question.id] === option;
-
-                          const isCorrectOption =
-                            breakdown &&
-                            option === breakdown.correct_answer;
-
-                          const isWrongSelection =
-                            breakdown &&
-                            isSelected &&
-                            !breakdown.is_correct;
-
-                          return (
-                            <label
-                              key={option}
-                              className={`flex cursor-pointer items-center gap-3 rounded-xl border px-4 py-2.5 text-sm transition ${
-                                result
-                                  ? isCorrectOption
-                                    ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-500"
-                                    : isWrongSelection
-                                    ? "border-red-500/50 bg-red-500/10 text-red-500"
-                                    : "border-border text-muted-foreground"
-                                  : isSelected
-                                  ? "border-indigo-500 bg-indigo-500/10 text-foreground"
-                                  : "border-border text-foreground-soft hover:border-indigo-500/40"
-                              }`}
-                            >
-                              <input
-                                type="radio"
-                                name={`question-${question.id}`}
-                                value={option}
-                                checked={isSelected}
-                                disabled={!!result}
-                                onChange={() =>
-                                  setAnswer(question.id, option)
-                                }
-                                className="accent-indigo-500"
-                              />
-                              {option}
-                            </label>
-                          );
-                        })}
-
+                      <div role="radiogroup" aria-label="Answer options" className="mt-7 space-y-3">
+                        {question.options.map((option, index) => (
+                          <OptionCard
+                            key={option}
+                            letter={LETTERS[index] || index + 1}
+                            text={option}
+                            selected={answers[question.id] === option}
+                            onSelect={() => setAnswer(question.id, option)}
+                          />
+                        ))}
                       </div>
                     ) : (
-                      <textarea
-                        rows={3}
-                        value={answers[question.id] || ""}
-                        onChange={(event) =>
-                          setAnswer(question.id, event.target.value)
-                        }
-                        disabled={!!result}
-                        placeholder="Write your answer..."
-                        className="mt-4 w-full resize-none rounded-xl border border-border bg-page px-4 py-3 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-70"
-                      />
+                      <div className="mt-6">
+                        <textarea
+                          rows={7}
+                          value={answers[question.id] || ""}
+                          onChange={(event) => setAnswer(question.id, event.target.value)}
+                          placeholder="Write your answer in your own words..."
+                          aria-label="Your answer"
+                          className="w-full resize-y rounded-2xl border-2 border-border bg-surface px-5 py-4 text-lg leading-8 text-foreground outline-none transition placeholder:text-muted-foreground focus:border-brand-400 focus:ring-4 focus:ring-brand-400/25"
+                        />
+                        <p className="mt-2 text-sm text-muted-foreground">
+                          Written answers aren't graded for you. You'll compare yours with a model answer.
+                        </p>
+                      </div>
                     )}
+                  </m.section>
+                </AnimatePresence>
 
-                    {breakdown && (
-                      <div className="mt-4 rounded-xl bg-surface-muted p-4">
+                {/* Unanswered and flagged check */}
+                <AnimatePresence>
+                  {confirmingSubmit && (unansweredCount > 0 || flagged.length > 0) && (
+                    <m.div
+                      initial={{ opacity: 0, y: -8, height: 0 }}
+                      animate={{ opacity: 1, y: 0, height: "auto" }}
+                      exit={{ opacity: 0, y: -8, height: 0 }}
+                      className="overflow-hidden"
+                    >
+                      <div role="alert" className="mt-5 flex flex-col gap-4 rounded-2xl border-2 border-amber-400 bg-amber-400/12 p-4 sm:flex-row sm:items-center sm:justify-between">
+                        <p className="font-medium">
+                          {unfinishedText(unansweredCount, flagged.length)}. Submit anyway?
+                        </p>
+                        <div className="flex gap-3 pb-1">
+                          {flagged.length > 0 ? (
+                            <TactileButton
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => {
+                                goTo(questions.findIndex((item) => flagged.includes(item.id)));
+                                setConfirmingSubmit(false);
+                              }}
+                            >
+                              Review flagged
+                            </TactileButton>
+                          ) : (
+                            <TactileButton size="sm" variant="secondary" onClick={() => setConfirmingSubmit(false)}>
+                              Keep going
+                            </TactileButton>
+                          )}
+                          <TactileButton size="sm" variant="warning" loading={submitting} onClick={() => handleSubmit(true)}>
+                            Submit anyway
+                          </TactileButton>
+                        </div>
+                      </div>
+                    </m.div>
+                  )}
+                </AnimatePresence>
 
-                        {question.type === "written" && (
-                          <div className="text-sm">
-                            <span className="font-semibold text-foreground">
-                              Model answer:
-                            </span>{" "}
-                            <MarkdownContent
-                              content={breakdown.correct_answer}
-                              className="mt-1 inline"
-                            />
+                {/* Navigation */}
+                <div className="mt-6 flex items-center justify-between gap-3">
+                  <TactileButton
+                    variant="secondary"
+                    icon={ArrowLeft}
+                    onClick={() => goTo(current - 1)}
+                    disabled={current === 0}
+                  >
+                    Prev
+                  </TactileButton>
+
+                  {!isLast && (
+                    <button
+                      type="button"
+                      onClick={() => handleSubmit(false)}
+                      disabled={submitting}
+                      className="h-11 px-2 font-semibold text-foreground-soft underline-offset-4 hover:text-foreground hover:underline"
+                    >
+                      Submit early
+                    </button>
+                  )}
+
+                  {isLast ? (
+                    <TactileButton
+                      variant="success"
+                      icon={Send}
+                      loading={submitting}
+                      onClick={() => handleSubmit(false)}
+                    >
+                      {submitting ? "Grading..." : quiz.is_exam ? "Submit exam" : "Submit quiz"}
+                    </TactileButton>
+                  ) : (
+                    <TactileButton icon={ArrowRight} onClick={() => goTo(current + 1)}>
+                      Next
+                    </TactileButton>
+                  )}
+                </div>
+
+                <div className="mt-6 hidden items-center justify-center gap-4 text-xs text-muted-foreground sm:flex">
+                  {question.type === "mcq" && (
+                    <span className="flex items-center gap-1"><Kbd>A</Kbd> to <Kbd>D</Kbd> choose</span>
+                  )}
+                  <span className="flex items-center gap-1"><Kbd>F</Kbd> flag</span>
+                  <span className="flex items-center gap-1"><Kbd>Enter</Kbd> next</span>
+                  <span className="flex items-center gap-1"><Kbd>←</Kbd><Kbd>→</Kbd> move between questions</span>
+                </div>
+
+              </>
+
+            ) : (
+
+              /* ==================== Score reveal & review ==================== */
+              <>
+
+                <m.section
+                  initial={{ opacity: 0, y: 30 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ type: "spring", stiffness: 150, damping: 18 }}
+                  className="panel px-5 py-10 text-center sm:px-10"
+                >
+                  <h2 className="text-3xl font-extrabold sm:text-4xl">
+                    {resultHeadline(score)}
+                  </h2>
+
+                  {(result.submitted_late || timeUp) && (
+                    <p className="mt-2 text-foreground-soft">
+                      {result.submitted_late
+                        ? "Handed in after the time limit."
+                        : "Time ran out, so your answers were handed in for you."}
+                    </p>
+                  )}
+
+                  <div className="relative mt-7 flex justify-center">
+                    {score >= 70 && <Confetti />}
+                    <ScoreRing
+                      value={score}
+                      size={200}
+                      label="Quiz score"
+                      sublabel={
+                        result.graded_questions > 0
+                          ? `${result.correct_count}/${result.graded_questions} correct`
+                          : "no auto-graded questions"
+                      }
+                    />
+                  </div>
+
+                  <Figures
+                    className="mt-10 justify-center"
+                    items={[
+                      { label: "Correct", value: result.correct_count, tone: TONE_TEXT.great },
+                      { label: "Incorrect", value: incorrectCount, tone: TONE_TEXT.low },
+                      { label: "To self-check", value: writtenCount },
+                    ]}
+                  />
+
+                  <div className="relative mt-8 flex flex-col justify-center gap-3 sm:flex-row">
+                    <TactileButton variant="secondary" icon={RotateCcw} onClick={handleRetake}>
+                      {quiz.is_exam ? "Retake exam" : "Retake quiz"}
+                    </TactileButton>
+                    <TactileButton icon={ArrowRight} onClick={() => navigate(`/subjects/${subjectId}`)}>
+                      Back to subject
+                    </TactileButton>
+                  </div>
+                </m.section>
+
+                {saveError && (
+                  <Alert className="mt-5">{saveError}</Alert>
+                )}
+
+                <div className="mt-12 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+                  <div>
+                    <h2 className="text-2xl font-bold sm:text-3xl">Review</h2>
+                    <p className="mt-1 text-foreground-soft">Save the tricky ones to revise later.</p>
+                  </div>
+
+                  {reviewFilters.length > 2 && (
+                    <div className="max-w-full overflow-x-auto [scrollbar-width:none]">
+                      <Segmented label="Show questions" options={reviewFilters} value={reviewFilter} onChange={setReviewFilter} className="w-max" />
+                    </div>
+                  )}
+                </div>
+
+                <m.ol
+                  key={reviewFilter}
+                  initial="hidden"
+                  animate="visible"
+                  variants={{ visible: { transition: { staggerChildren: 0.05 } } }}
+                  className="mt-6 space-y-4"
+                >
+                  {reviewed.filter((entry) => reviewFilter === "all" || entry.status === reviewFilter).map(({ item, number, breakdown, status }) => {
+                    const { label: statusLabel, icon: StatusIcon, badge, text: statusText } = STATUS[status];
+                    const yourAnswer = (breakdown.your_answer ?? answers[item.id] ?? "").trim();
+
+                    return (
+                      <m.li
+                        key={item.id}
+                        variants={{
+                          hidden: { opacity: 0, y: 20 },
+                          visible: { opacity: 1, y: 0, transition: { type: "spring", stiffness: 160, damping: 20 } },
+                        }}
+                        className="panel p-5 sm:p-7"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${badge}`}>
+                              <StatusIcon size={18} strokeWidth={3} />
+                            </span>
+                            <span className="min-w-0 leading-tight">
+                              <span className={`block font-bold ${statusText}`}>{statusLabel}</span>
+                              <span className="block truncate text-sm text-muted-foreground">
+                                Question {number}{item.topic && `, ${item.topic}`}
+                              </span>
+                            </span>
+                          </div>
+
+                          <BookmarkButton
+                            saved={!!savedIds[item.question.trim()]}
+                            busy={savingQuestionId === item.id}
+                            onToggle={() => handleToggleSave(item, breakdown)}
+                          />
+                        </div>
+
+                        <p className="mt-4 break-words font-display text-xl font-bold leading-snug text-foreground">
+                          {item.question}
+                        </p>
+
+                        {item.type === "mcq" ? (
+                          <div className="mt-4 space-y-2">
+                            {item.options.map((option, optionIndex) => {
+                              const isCorrectOption = option === breakdown.correct_answer;
+                              const isYourWrongPick = option === yourAnswer && !breakdown.is_correct;
+
+                              return (
+                                <div
+                                  key={option}
+                                  className={`flex items-center gap-3 rounded-xl border px-4 py-3 ${
+                                    isCorrectOption
+                                      ? "border-emerald-500/50 bg-emerald-500/12 text-foreground"
+                                      : isYourWrongPick
+                                      ? "border-rose-500/50 bg-rose-500/12 text-foreground"
+                                      : "border-transparent text-foreground-soft"
+                                  }`}
+                                >
+                                  <span className="w-5 font-display font-bold">
+                                    {LETTERS[optionIndex]}
+                                  </span>
+                                  <span className="min-w-0 flex-1 break-words">{option}</span>
+                                  {isCorrectOption && (
+                                    <span className={`flex shrink-0 items-center gap-1.5 text-sm font-semibold ${TONE_TEXT.great}`}>
+                                      <Check size={16} strokeWidth={3} />
+                                      {option === yourAnswer ? "You got it" : "Answer"}
+                                    </span>
+                                  )}
+                                  {isYourWrongPick && (
+                                    <span className={`flex shrink-0 items-center gap-1.5 text-sm font-semibold ${TONE_TEXT.low}`}>
+                                      <X size={16} strokeWidth={3} />
+                                      Yours
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+
+                            {!yourAnswer && (
+                              <p className="px-4 text-sm text-muted-foreground">You didn't answer this one.</p>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 [&>div]:rounded-xl [&>div]:border [&>div]:border-border [&>div]:p-4">
+                            <div className="text-base">
+                              <p className="text-sm font-semibold text-foreground-soft">Your answer</p>
+                              <p className="mt-1.5 whitespace-pre-wrap text-foreground">
+                                {yourAnswer || <span className="text-muted-foreground">No answer given</span>}
+                              </p>
+                            </div>
+                            <div className="text-base">
+                              <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">Model answer</p>
+                              <MarkdownContent content={breakdown.correct_answer} className="mt-1.5" />
+                            </div>
                           </div>
                         )}
 
                         {breakdown.explanation && (
-                          <div className="mt-2">
+                          <div className="mt-5 rounded-xl bg-foreground/5 p-4">
+                            <p className="mb-1 font-semibold">Why</p>
                             <MarkdownContent content={breakdown.explanation} />
                           </div>
                         )}
+                      </m.li>
+                    );
+                  })}
+                </m.ol>
 
-                      </div>
-                    )}
-
-                  </div>
-                );
-              })}
-
-            </div>
-
-            {!result && (
-              <button
-                type="button"
-                onClick={handleSubmit}
-                disabled={submitting}
-                className="mt-6 w-full rounded-xl bg-indigo-600 px-5 py-3 font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {submitting ? "Grading..." : "Submit Quiz"}
-              </button>
-            )}
-
-            {result && (
-              <button
-                type="button"
-                onClick={() =>
-                  navigate(`/subjects/${subjectId}`)
-                }
-                className="mt-6 w-full rounded-xl border border-border px-5 py-3 font-semibold text-foreground transition hover:bg-hover"
-              >
-                Back to Subject
-              </button>
+              </>
             )}
 
           </>
         )}
 
-      </main>
+      </PageBody>
+
     </div>
   );
 }

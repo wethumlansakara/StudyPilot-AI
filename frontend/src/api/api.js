@@ -1,8 +1,12 @@
-// The backend runs on port 8000 of whichever machine served this
-// page - so it works on this PC and on a phone on the same WiFi,
-// without hardcoding the PC's LAN IP.
-const API_BASE_URL =
-  `${window.location.protocol}//${window.location.hostname}:8000`;
+import { expireSession } from "../lib/session";
+
+// Set VITE_API_URL to use a backend elsewhere. Without it, the backend
+// is port 8000 of whichever machine served this page: localhost:8000 on
+// this PC, and still reachable from a phone on the same WiFi.
+const API_BASE_URL = (
+  import.meta.env.VITE_API_URL ||
+  `${window.location.protocol}//${window.location.hostname}:8000`
+).replace(/\/+$/, "");
 
 
 // ============================================================
@@ -14,7 +18,35 @@ function getAuthHeaders() {
 
   return {
     Authorization: `Bearer ${token}`,
+    // So "today" on the backend is the student's own day
+    "X-Timezone": Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
   };
+}
+
+
+// ============================================================
+// SIGNED-IN REQUESTS
+// ============================================================
+
+// fetch() for everything that needs an account. A 401 means the session
+// is over, so it signs the user out and sends them to the login page.
+async function authFetch(url, options) {
+  const response = await fetch(url, options);
+
+  if (response.status === 401) {
+    const { detail } = await response.clone().json().catch(() => ({}));
+
+    // Deleting an account answers a wrong password with a 401 too. And a
+    // late reply to an old session mustn't end one that has just begun.
+    if (
+      detail !== "Incorrect password." &&
+      options.headers.Authorization === getAuthHeaders().Authorization
+    ) {
+      expireSession();
+    }
+  }
+
+  return response;
 }
 
 
@@ -126,7 +158,7 @@ export async function getCurrentUser() {
     );
   }
 
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/auth/me`,
     {
       method: "GET",
@@ -140,12 +172,6 @@ export async function getCurrentUser() {
   const data = await response.json();
 
   if (!response.ok) {
-    if (response.status === 401) {
-      localStorage.removeItem(
-        "access_token"
-      );
-    }
-
     throw new Error(
       data.detail ||
         "Could not load user information."
@@ -162,7 +188,7 @@ export async function getCurrentUser() {
 
 // Get all subjects
 export async function getSubjects() {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/subjects`,
     {
       method: "GET",
@@ -191,7 +217,7 @@ export async function createSubject(
   name,
   description = null
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/subjects`,
     {
       method: "POST",
@@ -221,11 +247,47 @@ export async function createSubject(
 }
 
 
+// Rename a subject / change its description
+export async function updateSubject(
+  subjectId,
+  name,
+  description = null
+) {
+  const response = await authFetch(
+    `${API_BASE_URL}/subjects/${subjectId}`,
+    {
+      method: "PATCH",
+
+      headers: {
+        "Content-Type": "application/json",
+        ...getAuthHeaders(),
+      },
+
+      body: JSON.stringify({
+        name,
+        description,
+      }),
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not update subject."
+    );
+  }
+
+  return data;
+}
+
+
 // Get one subject
 export async function getSubject(
   subjectId
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/subjects/${subjectId}`,
     {
       method: "GET",
@@ -253,7 +315,7 @@ export async function getSubject(
 export async function deleteSubject(
   subjectId
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/subjects/${subjectId}`,
     {
       method: "DELETE",
@@ -283,7 +345,7 @@ export async function deleteSubject(
 
 // Get all documents belonging to logged-in student
 export async function getDocuments() {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/documents`,
     {
       method: "GET",
@@ -330,7 +392,7 @@ export async function uploadPdf(
 
   const query = params.toString();
 
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/upload-pdf${query ? `?${query}` : ""}`,
     {
       method: "POST",
@@ -363,7 +425,7 @@ export async function uploadPdf(
 export async function deleteDocument(
   documentId
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/documents/${documentId}`,
     {
       method: "DELETE",
@@ -391,27 +453,39 @@ export async function deleteDocument(
 // ASK STUDYPILOT AI
 // ============================================================
 
+// `history` is the conversation so far, oldest first, as
+// [{ role: "user" | "assistant", content }], for follow-up questions.
+function askRequest(
+  question,
+  { subjectId = null, documentId = null, topK = 3, history = [], signal }
+) {
+  return {
+    method: "POST",
+    signal,
+
+    headers: {
+      "Content-Type": "application/json",
+      ...getAuthHeaders(),
+    },
+
+    body: JSON.stringify({
+      question,
+      subject_id: subjectId !== null ? Number(subjectId) : null,
+      document_id: documentId !== null ? Number(documentId) : null,
+      top_k: topK,
+      history,
+    }),
+  };
+}
+
+// The whole answer in one piece
 export async function askStudyPilot(
   question,
-  { subjectId = null, documentId = null, topK = 3 } = {}
+  options = {}
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/ask`,
-    {
-      method: "POST",
-
-      headers: {
-        "Content-Type": "application/json",
-        ...getAuthHeaders(),
-      },
-
-      body: JSON.stringify({
-        question,
-        subject_id: subjectId !== null ? Number(subjectId) : null,
-        document_id: documentId !== null ? Number(documentId) : null,
-        top_k: topK,
-      }),
-    }
+    askRequest(question, options)
   );
 
   const data = await response.json();
@@ -426,6 +500,90 @@ export async function askStudyPilot(
   return data;
 }
 
+// Yields { event, data } for each server-sent event in a response
+async function* readEvents(response) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+
+  for (;;) {
+    const { value, done } = await reader.read();
+
+    if (done) {
+      return;
+    }
+
+    const blocks = (buffer + value).split("\n\n");
+
+    buffer = blocks.pop();
+
+    for (const block of blocks) {
+      yield {
+        event: block.match(/^event: (.*)$/m)?.[1],
+        data: JSON.parse(block.match(/^data: (.*)$/m)[1]),
+      };
+    }
+  }
+}
+
+// The answer as it is written. Calls onSources(sources) once, then
+// onToken(text) for every new piece, and resolves to { answer, sources }.
+// If the stream breaks before any text, it asks again without streaming.
+export async function streamStudyPilot(
+  question,
+  { onSources, onToken, ...options } = {}
+) {
+  const response = await authFetch(
+    `${API_BASE_URL}/ask/stream`,
+    askRequest(question, options)
+  );
+
+  if (!response.ok) {
+    const { detail } = await response.json().catch(() => ({}));
+
+    throw new Error(detail || "Could not get an AI answer.");
+  }
+
+  let answer = "";
+  let sources = [];
+  let failure = null;
+
+  try {
+    for await (const { event, data } of readEvents(response)) {
+      if (event === "sources") {
+        sources = data.sources;
+        onSources?.(sources);
+      } else if (event === "token") {
+        answer += data.text;
+        onToken?.(data.text);
+      } else if (event === "done") {
+        return { answer, sources };
+      } else if (event === "error") {
+        failure = new Error(data.detail);
+        break;
+      }
+    }
+  } catch (err) {
+    // They pressed Stop. Anything else is a broken connection.
+    if (err.name === "AbortError") {
+      throw err;
+    }
+  }
+
+  if (failure) {
+    throw failure;
+  }
+
+  if (answer) {
+    throw new Error("The answer was cut off. Please ask again.");
+  }
+
+  const result = await askStudyPilot(question, options);
+
+  onSources?.(result.sources);
+
+  return result;
+}
+
 
 // ============================================================
 // CITATION PREVIEWS
@@ -438,7 +596,7 @@ export async function askStudyPilot(
 export async function getDocumentFileUrl(
   documentId
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/documents/${documentId}/file`,
     {
       method: "GET",
@@ -478,7 +636,7 @@ export async function getDocumentPage(
   documentId,
   pageNumber
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/documents/${documentId}/pages/${pageNumber}`,
     {
       method: "GET",
@@ -512,7 +670,7 @@ export async function generateSummary(
   documentId,
   summaryType = "short"
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/summarize`,
     {
       method: "POST",
@@ -563,7 +721,7 @@ export async function getSummaries(
 
   const query = params.toString();
 
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/summaries${query ? `?${query}` : ""}`,
     {
       method: "GET",
@@ -591,7 +749,7 @@ export async function getSummaries(
 export async function deleteSummary(
   summaryId
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/summaries/${summaryId}`,
     {
       method: "DELETE",
@@ -629,7 +787,7 @@ export async function generateQuiz(
   title = null,
   focusTopic = null
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/quizzes`,
     {
       method: "POST",
@@ -683,7 +841,7 @@ export async function getQuizzes(
 
   const query = params.toString();
 
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/quizzes${query ? `?${query}` : ""}`,
     {
       method: "GET",
@@ -711,7 +869,7 @@ export async function getQuizzes(
 export async function getQuiz(
   quizId
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/quizzes/${quizId}`,
     {
       method: "GET",
@@ -739,7 +897,7 @@ export async function getQuiz(
 export async function deleteQuiz(
   quizId
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/quizzes/${quizId}`,
     {
       method: "DELETE",
@@ -763,12 +921,43 @@ export async function deleteQuiz(
 }
 
 
+// Start the clock on a timed exam, or get the one already running
+export async function startTimedExam(
+  quizId
+) {
+  const response = await authFetch(
+    `${API_BASE_URL}/quizzes/${quizId}/start`,
+    {
+      method: "POST",
+
+      headers: {
+        ...getAuthHeaders(),
+      },
+    }
+  );
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      data.detail ||
+        "Could not start the exam."
+    );
+  }
+
+  // This session lasts longer than the exam does
+  localStorage.setItem("access_token", data.access_token);
+
+  return data;
+}
+
+
 // Submit answers and get the quiz graded
 export async function submitQuizAttempt(
   quizId,
   answers
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/quizzes/${quizId}/attempts`,
     {
       method: "POST",
@@ -799,7 +988,7 @@ export async function submitQuizAttempt(
 export async function getQuizAttempts(
   quizId
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/quizzes/${quizId}/attempts`,
     {
       method: "GET",
@@ -833,7 +1022,7 @@ export async function generateFlashcards(
   documentId,
   numCards = 10
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/flashcards`,
     {
       method: "POST",
@@ -884,7 +1073,7 @@ export async function getFlashcardDecks(
 
   const query = params.toString();
 
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/flashcards${query ? `?${query}` : ""}`,
     {
       method: "GET",
@@ -912,7 +1101,7 @@ export async function getFlashcardDecks(
 export async function getFlashcardDeck(
   deckId
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/flashcards/${deckId}`,
     {
       method: "GET",
@@ -940,7 +1129,7 @@ export async function getFlashcardDeck(
 export async function deleteFlashcardDeck(
   deckId
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/flashcards/${deckId}`,
     {
       method: "DELETE",
@@ -970,7 +1159,7 @@ export async function updateFlashcardStatus(
   cardId,
   isKnown
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/flashcards/${deckId}/cards/${cardId}`,
     {
       method: "PATCH",
@@ -1003,7 +1192,7 @@ export async function updateFlashcardStatus(
 
 // Platform-wide stats (admin only)
 export async function getAdminStats() {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/admin/stats`,
     {
       method: "GET",
@@ -1029,7 +1218,7 @@ export async function getAdminStats() {
 
 // List of all registered users (admin only)
 export async function getAdminUsers() {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/admin/users`,
     {
       method: "GET",
@@ -1060,9 +1249,10 @@ export async function getAdminUsers() {
 // Generate a comprehensive, subject-wide practice exam
 export async function startExam(
   subjectId,
-  numQuestions = 15
+  numQuestions = 15,
+  timeLimitMinutes = null
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/exam`,
     {
       method: "POST",
@@ -1075,6 +1265,7 @@ export async function startExam(
       body: JSON.stringify({
         subject_id: Number(subjectId),
         num_questions: Number(numQuestions),
+        time_limit_minutes: timeLimitMinutes,
       }),
     }
   );
@@ -1097,7 +1288,7 @@ export async function startExam(
 // ============================================================
 
 export async function getProgress() {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/progress`,
     {
       method: "GET",
@@ -1128,7 +1319,7 @@ export async function getProgress() {
 export async function deleteMyAccount(
   password
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/auth/me`,
     {
       method: "DELETE",
@@ -1162,7 +1353,7 @@ export async function deleteMyAccount(
 export async function deleteUserAsAdmin(
   userId
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/admin/users/${userId}`,
     {
       method: "DELETE",
@@ -1199,7 +1390,7 @@ export async function saveQuestion({
   subjectId = null,
   citations = null,
 }) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/saved-questions`,
     {
       method: "POST",
@@ -1247,7 +1438,7 @@ export async function getSavedQuestions(
 
   const query = params.toString();
 
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/saved-questions${query ? `?${query}` : ""}`,
     {
       method: "GET",
@@ -1275,7 +1466,7 @@ export async function getSavedQuestions(
 export async function deleteSavedQuestion(
   itemId
 ) {
-  const response = await fetch(
+  const response = await authFetch(
     `${API_BASE_URL}/saved-questions/${itemId}`,
     {
       method: "DELETE",

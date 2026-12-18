@@ -1,28 +1,26 @@
-import { Bookmark, BookmarkCheck } from "lucide-react";
+import { m } from "framer-motion";
+import { Bookmark } from "lucide-react";
 
-function BookmarkButton({
-  saved,
-  busy = false,
-  onToggle,
-}) {
+function BookmarkButton({ saved, busy = false, onToggle }) {
   return (
     <button
       type="button"
       onClick={onToggle}
       disabled={busy}
       aria-pressed={saved}
-      title={
-        saved
-          ? "Remove from Saved Questions"
-          : "Save to Saved Questions"
-      }
-      className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:cursor-wait disabled:opacity-60 ${
-        saved
-          ? "border-indigo-500/40 bg-indigo-500/10 text-indigo-500 hover:bg-indigo-500/20"
-          : "border-border text-muted-foreground hover:bg-hover hover:text-foreground"
+      title={saved ? "Remove from Saved questions" : "Keep in Saved questions"}
+      className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm font-semibold transition-colors disabled:cursor-wait disabled:opacity-60 ${
+        saved ? "bg-marker text-ink" : "text-foreground-soft hover:bg-foreground/7 hover:text-foreground"
       }`}
     >
-      {saved ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
+      <m.span
+        key={String(saved)}
+        initial={saved ? { scale: 0.4, rotate: -20 } : false}
+        animate={{ scale: 1, rotate: 0 }}
+        transition={{ type: "spring", stiffness: 500, damping: 14 }}
+      >
+        <Bookmark size={15} fill={saved ? "currentColor" : "none"} />
+      </m.span>
       {saved ? "Saved" : "Save"}
     </button>
   );

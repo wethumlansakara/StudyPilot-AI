@@ -6,13 +6,24 @@ previews.
 Run from backend/:  pytest
 """
 
+import asyncio
+import inspect
+import threading
+
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import jwt
+import numpy as np
+import psycopg
 import pymupdf
+import pytest
+
+from fastapi import HTTPException
 
 import auth
 import database
+import grant_admin
 import main
 import storage
 
@@ -199,6 +210,59 @@ def test_subject_create_list_get_delete(client, make_user):
     ).status_code == 404
 
 
+def test_subject_update_renames_and_guards_ownership(client, make_user, make_subject):
+    owner = make_user("editsubject")
+    intruder = make_user("editintruder")
+    subject = make_subject(owner, "Old Name")
+    make_subject(owner, "Taken Name")
+
+    updated = client.patch(
+        f"/subjects/{subject['id']}",
+        headers=owner["headers"],
+        json={"name": "  New Name  ", "description": "  Week 1-6  "},
+    )
+
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["subject"]["name"] == "New Name"
+    assert updated.json()["subject"]["description"] == "Week 1-6"
+
+    # Same-name save (e.g. only the description changed) is fine
+    assert client.patch(
+        f"/subjects/{subject['id']}",
+        headers=owner["headers"],
+        json={"name": "new name", "description": ""},
+    ).status_code == 200
+
+    assert client.get(
+        f"/subjects/{subject['id']}", headers=owner["headers"]
+    ).json()["subject"]["description"] is None
+
+    assert client.patch(
+        f"/subjects/{subject['id']}",
+        headers=owner["headers"],
+        json={"name": "taken name"},
+    ).status_code == 409
+
+    assert client.patch(
+        f"/subjects/{subject['id']}",
+        headers=owner["headers"],
+        json={"name": "   "},
+    ).status_code == 400
+
+    assert client.patch(
+        f"/subjects/{subject['id']}",
+        headers=intruder["headers"],
+        json={"name": "Hijacked"},
+    ).status_code == 404
+
+    listed = client.get("/subjects", headers=owner["headers"]).json()["subjects"]
+    row = next(item for item in listed if item["id"] == subject["id"])
+
+    assert row["name"] == "new name"
+    assert row["total_quizzes"] == 0
+    assert row["total_flashcard_decks"] == 0
+
+
 def test_subject_rejects_blank_name(client, make_user):
     user = make_user("blanksubject")
 
@@ -280,6 +344,26 @@ def test_saved_question_create_and_duplicate_update(client, make_user, make_subj
     listed = client.get("/saved-questions", headers=user["headers"]).json()
 
     assert listed["total_saved_questions"] == 1
+
+
+def test_saved_question_keeps_what_the_source_viewer_needs(client, make_user):
+    user = make_user("savedcitation")
+    citation = {
+        "filename": "net.pdf", "page": 3,
+        "document_id": 42, "snippet": "Routers forward packets.",
+    }
+
+    saved = client.post(
+        "/saved-questions",
+        headers=user["headers"],
+        json={"question": "Q?", "answer": "A.", "citations": [citation]},
+    )
+
+    assert saved.status_code == 200, saved.text
+
+    listed = client.get("/saved-questions", headers=user["headers"]).json()
+
+    assert listed["saved_questions"][0]["citations"] == [citation]
 
 
 def test_saved_question_validation(client, make_user):
@@ -425,14 +509,14 @@ def test_admin_endpoints_allow_admins(client, make_user, unique_email, monkeypat
 
     admin = make_user("admin", email=admin_email)
     member = make_user("member")
-
-    assert admin["is_admin"] is True
+    database.sync_admin_flag(admin["id"], True)
 
     stats = client.get("/admin/stats", headers=admin["headers"])
     users = client.get("/admin/users", headers=admin["headers"])
 
     assert stats.status_code == 200, stats.text
     assert users.status_code == 200, users.text
+    assert stats.json()["total_saved_questions"] >= 0
     assert member["email"] in {u["email"] for u in users.json()["users"]}
 
     # An admin can remove other accounts, but not their own from here
@@ -454,6 +538,7 @@ def test_admin_flag_is_revoked_on_login_when_removed_from_allowlist(
     monkeypatch.setattr(main, "ADMIN_EMAILS", {admin_email})
 
     user = make_user("exadmin", email=admin_email)
+    database.sync_admin_flag(user["id"], True)
 
     assert client.get("/admin/stats", headers=user["headers"]).status_code == 200
 
@@ -466,6 +551,47 @@ def test_admin_flag_is_revoked_on_login_when_removed_from_allowlist(
 
     assert login.json()["user"]["is_admin"] is False
     assert client.get("/admin/stats", headers=user["headers"]).status_code == 403
+
+
+def test_allowlisted_email_never_becomes_admin_by_signing_up_or_in(
+    client, make_user, unique_email, monkeypatch
+):
+    admin_email = unique_email("claimed")
+    monkeypatch.setattr(main, "ADMIN_EMAILS", {admin_email})
+
+    user = make_user("claimed", email=admin_email)
+
+    login = client.post(
+        "/auth/login",
+        json={"email": admin_email, "password": TEST_PASSWORD},
+    )
+
+    assert user["is_admin"] is False
+    assert login.json()["user"]["is_admin"] is False
+    assert client.get("/admin/stats", headers=user["headers"]).status_code == 403
+
+
+def test_grant_admin_script(client, make_user, unique_email, monkeypatch):
+    admin_email = unique_email("granted")
+    user = make_user("granted", email=admin_email)
+
+    with pytest.raises(ValueError, match="ADMIN_EMAILS"):
+        grant_admin.grant_admin(admin_email)
+
+    monkeypatch.setattr(main, "ADMIN_EMAILS", {admin_email})
+    monkeypatch.setattr(grant_admin, "ADMIN_EMAILS", {admin_email})
+
+    grant_admin.grant_admin(admin_email.upper())
+
+    assert client.get("/admin/stats", headers=user["headers"]).status_code == 200
+
+    # Still an admin after the next login, as the email is on the list
+    login = client.post(
+        "/auth/login",
+        json={"email": admin_email, "password": TEST_PASSWORD},
+    )
+
+    assert login.json()["user"]["is_admin"] is True
 
 
 # ============================================================
@@ -783,13 +909,6 @@ def test_ask_sources_carry_document_page_and_snippet(
 # LLM ROUTING, JSON PARSING AND EMBEDDINGS
 # ============================================================
 
-import asyncio
-
-import httpx
-import numpy as np
-import pytest
-from fastapi import HTTPException
-
 PRIMARY = "primary/model:free"
 FALLBACK = "fallback/router"
 
@@ -859,7 +978,9 @@ def test_llm_does_not_fall_back_on_non_retryable_errors(fake_models):
     with pytest.raises(HTTPException) as error:
         run_llm()
 
-    assert error.value.status_code == 401
+    # Never 401: the website would take that for an expired session
+    assert error.value.status_code == 502
+    assert "bad key" not in error.value.detail
     assert calls == [PRIMARY]
 
 
@@ -872,7 +993,7 @@ def test_llm_reports_fallback_error_when_both_fail(fake_models):
         run_llm()
 
     assert error.value.status_code == 503
-    assert FALLBACK in error.value.detail
+    assert "overloaded" not in error.value.detail
 
 
 def test_quiz_parser_accepts_fenced_and_wrapped_json():
@@ -905,3 +1026,177 @@ def test_embeddings_are_384_dim_unit_vectors():
 
     # Related text scores clearly higher than unrelated text
     assert float(query @ vectors[0]) > float(query @ vectors[1]) + 0.2
+
+
+# ============================================================
+# LIMITS, ERRORS, THREADING AND THE CONNECTION POOL
+# ============================================================
+
+def post_file(client, user, data, filename="lecture.pdf"):
+    return client.post(
+        "/upload-pdf",
+        headers=user["headers"],
+        files={"file": (filename, data, "application/pdf")},
+    )
+
+
+def test_upload_rejects_large_files(client, make_user, monkeypatch):
+    user = make_user("bigfile")
+
+    # Refused from its Content-Length, before anything is parsed
+    monkeypatch.setattr(main, "MAX_UPLOAD_BODY_BYTES", 500)
+    declared = post_file(client, user, b"x" * 1000)
+
+    # No Content-Length: refused once too much has arrived
+    streamed = client.post(
+        "/upload-pdf",
+        headers={
+            **user["headers"],
+            "Content-Type": "multipart/form-data; boundary=b",
+        },
+        content=(b"x" * 100 for _ in range(10)),
+    )
+
+    # Inside the multipart allowance, but the file itself is too big
+    monkeypatch.setattr(main, "MAX_UPLOAD_BODY_BYTES", 5000)
+    monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 500)
+    by_file_size = post_file(client, user, b"x" * 1000)
+
+    for response in (declared, streamed, by_file_size):
+        assert response.status_code == 413, response.text
+        assert "too large" in response.json()["detail"]
+
+
+def test_upload_rejects_long_damaged_and_locked_pdfs(client, make_user, monkeypatch):
+    user = make_user("badpdf")
+    monkeypatch.setattr(main, "MAX_PDF_PAGES", 2)
+
+    too_long = post_file(client, user, make_pdf(["one", "two", "three"]))
+    damaged = post_file(client, user, b"this is not a pdf")
+
+    pdf = pymupdf.open()
+    pdf.new_page()
+    locked = post_file(client, user, pdf.tobytes(
+        encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="secret", owner_pw="secret"
+    ))
+
+    for response, text in (
+        (too_long, "3 pages"), (damaged, "could not be read"), (locked, "password"),
+    ):
+        assert response.status_code == 400, response.text
+        assert text in response.json()["detail"]
+
+
+def test_long_text_is_rejected_with_a_readable_message(client, make_user):
+    user = make_user("longtext")
+
+    response = client.post(
+        "/ask",
+        headers=user["headers"],
+        json={"question": "x" * (main.MAX_QUESTION_LENGTH + 1)},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"].startswith("Question is too long")
+
+    huge = client.post(
+        "/ask",
+        headers=user["headers"],
+        json={"question": "x" * (main.MAX_JSON_BODY_BYTES + 1)},
+    )
+
+    assert huge.status_code == 413
+
+
+def test_internal_errors_are_logged_but_not_returned(
+    client, make_user, monkeypatch, caplog
+):
+    user = make_user("hiddenerror")
+    secret = "connection to 10.1.2.3 failed for user postgres"
+
+    def broken(*args, **kwargs):
+        raise RuntimeError(secret)
+
+    # One endpoint that handles errors itself, and one that doesn't
+    monkeypatch.setattr(main, "get_subjects", broken)
+    monkeypatch.setattr(main, "get_user_by_id", broken)
+
+    headers = {**user["headers"], "Origin": "http://localhost:5173"}
+
+    for path in ("/subjects", "/auth/me"):
+        caplog.clear()
+        response = client.get(path, headers=headers)
+
+        assert response.status_code == 500
+        assert secret not in response.text
+        assert response.json()["detail"]
+        assert response.headers["access-control-allow-origin"] == headers["Origin"]
+        assert secret in caplog.text
+
+
+def test_slow_ask_work_does_not_block_the_event_loop(make_user, monkeypatch):
+    """
+    While /ask is stuck in slow retrieval, other requests still answer.
+    """
+
+    user = make_user("concurrent")
+    started, release = threading.Event(), threading.Event()
+
+    def slow_retrieval(**kwargs):
+        started.set()
+        release.wait(10)
+
+        return []
+
+    monkeypatch.setattr(main, "OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(main, "retrieve_chunks", slow_retrieval)
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=main.app)
+
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            ask = asyncio.create_task(
+                api.post("/ask", headers=user["headers"], json={"question": "Q?"})
+            )
+
+            try:
+                assert await asyncio.to_thread(started.wait, 5)
+
+                health = await asyncio.wait_for(api.get("/health"), 5)
+
+                assert health.status_code == 200
+                assert not ask.done()
+            finally:
+                release.set()
+
+            assert (await ask).status_code == 404
+
+    asyncio.run(scenario())
+
+
+def test_upload_runs_in_a_worker_thread():
+    # FastAPI runs plain `def` endpoints in its thread pool
+    assert not inspect.iscoroutinefunction(main.upload_pdf)
+
+
+def test_connections_are_reused_and_returned_clean(client):
+    first = database.get_connection()
+    backend_pid = first.info.backend_pid
+    first.execute("SELECT 1;")  # leaves a transaction open
+    first.close()
+
+    pids = set()
+
+    for _ in range(5):
+        connection = database.get_connection()
+
+        assert (
+            connection.info.transaction_status
+            == psycopg.pq.TransactionStatus.IDLE
+        )
+
+        pids.add(connection.info.backend_pid)
+        connection.close()
+
+    assert backend_pid in pids
+    assert len(pids) <= database.DB_POOL_MAX_SIZE

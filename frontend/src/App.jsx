@@ -1,199 +1,106 @@
-import {
-  BrowserRouter,
-  Navigate,
-  Route,
-  Routes,
-} from "react-router-dom";
+import { createBrowserRouter, RouterProvider } from "react-router-dom";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { LazyMotion, MotionConfig } from "framer-motion";
 
+import { queryClient } from "./api/queries";
+import IntroSplash from "./components/IntroSplash";
+import AuthLayout from "./components/auth/AuthLayout";
+import AppLayout from "./components/shell/AppLayout";
+import PublicLayout from "./components/shell/PublicLayout";
+import { PageLoader, Root, RouteError, SignedIn, SignedOut } from "./components/shell/RouteGuards";
+import { useIntroOpen } from "./lib/intro";
+import { SESSION_EXPIRED_EVENT } from "./lib/session";
 import { ThemeProvider } from "./theme/ThemeContext";
 
-import Login from "./pages/Login";
-import Register from "./pages/Register";
-import Dashboard from "./pages/Dashboard";
-import Subjects from "./pages/Subjects";
-import SubjectWorkspace from "./pages/SubjectWorkspace";
-import QuizAttempt from "./pages/QuizAttempt";
-import FlashcardStudy from "./pages/FlashcardStudy";
-import Admin from "./pages/Admin";
-import Progress from "./pages/Progress";
-import Materials from "./pages/Materials";
-import AiAssistant from "./pages/AiAssistant";
-import About from "./pages/About";
-import Contact from "./pages/Contact";
-import Profile from "./pages/Profile";
-import SavedQuestions from "./pages/SavedQuestions";
+const loadMotionFeatures = () =>
+  import("./motionFeatures").then((module) => module.default);
 
-function ProtectedRoute({ children }) {
-  const token = localStorage.getItem("access_token");
+// Each page is its own chunk, fetched before the route changes so the
+// current page stays up instead of flashing a spinner.
+const page = (load) => async () => ({ Component: (await load()).default });
 
-  if (!token) {
-    return <Navigate to="/login" replace />;
-  }
+const router = createBrowserRouter([
+  {
+    element: <Root />,
+    errorElement: <RouteError />,
+    HydrateFallback: PageLoader,
+    children: [
+      {
+        element: <PublicLayout />,
+        children: [
+          { path: "/about", lazy: page(() => import("./pages/About")) },
+          { path: "/contact", lazy: page(() => import("./pages/Contact")) },
+          {
+            element: <SignedOut />,
+            children: [{ path: "/", lazy: page(() => import("./pages/Landing")) }],
+          },
+        ],
+      },
+      {
+        element: <SignedOut />,
+        children: [
+          {
+            element: <AuthLayout />,
+            children: [
+              { path: "/login", lazy: page(() => import("./pages/Login")) },
+              { path: "/register", lazy: page(() => import("./pages/Register")) },
+            ],
+          },
+        ],
+      },
+      {
+        element: <SignedIn />,
+        children: [
+          {
+            element: <AppLayout />,
+            children: [
+              { path: "/dashboard", lazy: page(() => import("./pages/Dashboard")) },
+              { path: "/subjects", lazy: page(() => import("./pages/Subjects")) },
+              { path: "/subjects/:subjectId", lazy: page(() => import("./pages/SubjectWorkspace")) },
+              { path: "/materials", lazy: page(() => import("./pages/Materials")) },
+              { path: "/ai-assistant", lazy: page(() => import("./pages/AiAssistant")) },
+              { path: "/progress", lazy: page(() => import("./pages/Progress")) },
+              { path: "/saved-questions", lazy: page(() => import("./pages/SavedQuestions")) },
+              { path: "/profile", lazy: page(() => import("./pages/Profile")) },
+              { path: "/admin", lazy: page(() => import("./pages/Admin")) },
+            ],
+          },
+          // Focus mode: full screen, no navigation
+          { path: "/subjects/:subjectId/quizzes/:quizId", lazy: page(() => import("./pages/QuizAttempt")) },
+          { path: "/subjects/:subjectId/flashcards/:deckId", lazy: page(() => import("./pages/FlashcardStudy")) },
+        ],
+      },
+    ],
+  },
+]);
 
-  return children;
-}
+// From any page, including the full-screen quiz and flashcards
+window.addEventListener(SESSION_EXPIRED_EVENT, () => {
+  router.navigate("/login", { replace: true });
+});
 
-function PublicOnlyRoute({ children }) {
-  const token = localStorage.getItem("access_token");
-
-  if (token) {
-    return <Navigate to="/dashboard" replace />;
-  }
-
-  return children;
-}
-
-function RootRedirect() {
-  const token = localStorage.getItem("access_token");
-
+// The app loads underneath the intro, out of reach until it's revealed
+function Pages() {
   return (
-    <Navigate
-      to={token ? "/dashboard" : "/login"}
-      replace
-    />
+    <div inert={useIntroOpen()}>
+      <RouterProvider router={router} />
+    </div>
   );
 }
 
 function App() {
   return (
     <ThemeProvider>
-      <BrowserRouter>
-        <Routes>
-
-          <Route
-            path="/"
-            element={<RootRedirect />}
-          />
-
-          <Route
-            path="/login"
-            element={
-              <PublicOnlyRoute>
-                <Login />
-              </PublicOnlyRoute>
-            }
-          />
-
-          <Route
-            path="/register"
-            element={
-              <PublicOnlyRoute>
-                <Register />
-              </PublicOnlyRoute>
-            }
-          />
-
-          <Route
-            path="/about"
-            element={<About />}
-          />
-
-          <Route
-            path="/contact"
-            element={<Contact />}
-          />
-
-          <Route
-            path="/dashboard"
-            element={
-              <ProtectedRoute>
-                <Dashboard />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/subjects"
-            element={
-              <ProtectedRoute>
-                <Subjects />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/subjects/:subjectId"
-            element={
-              <ProtectedRoute>
-                <SubjectWorkspace />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/subjects/:subjectId/quizzes/:quizId"
-            element={
-              <ProtectedRoute>
-                <QuizAttempt />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/subjects/:subjectId/flashcards/:deckId"
-            element={
-              <ProtectedRoute>
-                <FlashcardStudy />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/materials"
-            element={
-              <ProtectedRoute>
-                <Materials />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/ai-assistant"
-            element={
-              <ProtectedRoute>
-                <AiAssistant />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/admin"
-            element={
-              <ProtectedRoute>
-                <Admin />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/progress"
-            element={
-              <ProtectedRoute>
-                <Progress />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/saved-questions"
-            element={
-              <ProtectedRoute>
-                <SavedQuestions />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/profile"
-            element={
-              <ProtectedRoute>
-                <Profile />
-              </ProtectedRoute>
-            }
-          />
-
-        </Routes>
-      </BrowserRouter>
+      <QueryClientProvider client={queryClient}>
+        {/* Components use `m.*`; the animation features load after
+            first paint. Honours the OS "reduce motion" setting. */}
+        <LazyMotion features={loadMotionFeatures} strict>
+          <MotionConfig reducedMotion="user">
+            <Pages />
+            <IntroSplash />
+          </MotionConfig>
+        </LazyMotion>
+      </QueryClientProvider>
     </ThemeProvider>
   );
 }

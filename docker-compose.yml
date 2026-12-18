@@ -1,0 +1,62 @@
+# The whole app with one command:  docker compose up --build
+# Then open http://localhost:8080
+#
+# AI features need OPENROUTER_API_KEY in backend/.env. That file is
+# optional, and everything in it except the DB_* settings is used here.
+
+name: studypilot
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: studypilot
+      POSTGRES_USER: postgres
+      # Only the backend can reach the database: no port is published
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-studypilot}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP, which is closed while the first start sets things up
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "studypilot"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: backend/.env
+        required: false
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: studypilot
+      DB_USER: postgres
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-studypilot}
+    volumes:
+      - uploads:/app/uploads
+      - model-cache:/app/.fastembed_cache
+      - secrets:/app/.secrets
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+        # A rebuilt backend gets a new address, which nginx looks up once
+        restart: true
+    ports:
+      - "${WEB_PORT:-8080}:80"
+
+volumes:
+  db-data:
+  uploads:
+  model-cache:
+  secrets:
