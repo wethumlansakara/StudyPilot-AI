@@ -18,6 +18,7 @@ import StatTiles from "../components/ui/StatTiles";
 import TactileButton from "../components/ui/TactileButton";
 import { formatDate, plural, scoreTone, TONE_TEXT } from "../components/ui/helpers";
 import { PASS_SCORE, stageUrl } from "../lib/studyPath";
+import { useStartJob } from "../lib/jobs";
 
 const STAGGER = { show: { transition: { staggerChildren: 0.06 } } };
 const RISE = {
@@ -31,12 +32,13 @@ const STRONG_TOPIC = 80;
 function Progress() {
   const navigate = useNavigate();
   const study = useOutletContext();
-  const { progress: data, subjects, decks, pathBySubject, activityDates, dueCards } = study;
+  const { progress: data, subjects, pathBySubject, activityDates, dueCards } = study;
 
   // `${subject_id}:${topic}` of the topic whose practice quiz is
   // being generated; only one at a time.
   const [practicingKey, setPracticingKey] = useState(null);
   const [practiceError, setPracticeError] = useState("");
+  const startJob = useStartJob();
 
   // Generate a 5-question MCQ drill on one weak topic and jump
   // straight into it. MCQs are auto-graded, so the result feeds
@@ -48,16 +50,19 @@ function Progress() {
       setPracticingKey(key);
       setPracticeError("");
 
-      const result = await generateQuiz(
-        topic.subject_id,
-        null,
-        5,
-        0,
-        null,
-        topic.topic
-      );
+      const result = await startJob({
+        key: `practice:${key}`,
+        title: `Practice quiz: ${topic.topic}`,
+        action: "Start",
+        work: () => generateQuiz(topic.subject_id, null, 5, 0, null, topic.topic),
+        link: (made) => `/subjects/${topic.subject_id}/quizzes/${made.quiz.id}`,
+      });
 
-      navigate(`/subjects/${topic.subject_id}/quizzes/${result.quiz.id}`, { viewTransition: true });
+      if (result) {
+        navigate(`/subjects/${topic.subject_id}/quizzes/${result.quiz.id}`, { viewTransition: true });
+      } else {
+        setPracticingKey(null);
+      }
     } catch (err) {
       setPracticeError(
         err.message ||
@@ -92,15 +97,13 @@ function Progress() {
       };
     }
 
-    const dueDeck = [...decks].sort((a, b) => Number(b.due_cards) - Number(a.due_cards))[0];
-
     if (dueCards > 0) {
       return {
-        title: `Review ${plural(dueDeck.due_cards, "card")}`,
-        text: `They're due today in ${dueDeck.title}.`,
+        title: `Review ${plural(dueCards, "card")}`,
+        text: "They're due today, from all your decks in one go.",
         label: "Review now",
         icon: Layers,
-        onClick: () => navigate(`/subjects/${dueDeck.subject_id}/flashcards/${dueDeck.id}`, { viewTransition: true }),
+        onClick: () => navigate("/review", { viewTransition: true }),
       };
     }
 

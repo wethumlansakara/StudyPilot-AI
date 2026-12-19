@@ -72,10 +72,10 @@ function WritingScene({ open, title, detail }) {
             <h2 id={titleId} className="mt-6 text-2xl font-bold sm:text-3xl">{title}</h2>
             <p className="mt-2 text-foreground-soft">{detail}</p>
             <p className="mt-4 text-sm text-muted-foreground">
-              This can take a minute or two. Stay on this page and it opens by itself. <Elapsed />
+              This can take a minute or two. Wait here and it opens by itself, or carry on and we'll tell you when it's ready. <Elapsed />
             </p>
             <TactileButton variant="secondary" onClick={() => setHidden(true)} className="mt-6">
-              Hide this
+              Carry on studying
             </TactileButton>
           </div>
         </Dialog>

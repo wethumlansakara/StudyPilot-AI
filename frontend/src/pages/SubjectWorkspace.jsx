@@ -60,6 +60,7 @@ import TabStrip from "../components/ui/TabStrip";
 import TactileButton from "../components/ui/TactileButton";
 import { formatDate, formatUpcoming, plural, scoreTone, subjectStyle, TONE_BAR } from "../components/ui/helpers";
 import { confirmAction } from "../lib/confirm";
+import { useIsWriting, useStartJob } from "../lib/jobs";
 import { buildStudyPath } from "../lib/studyPath";
 import { clearQuizDraft } from "../lib/quizDraft";
 
@@ -318,7 +319,6 @@ function SubjectWorkspace() {
 
   const [summaryScope, setSummaryScope] = useState("subject");
   const [summaryType, setSummaryType] = useState("short");
-  const [readingSummaryId, setReadingSummaryId] = useState(null);
 
   const [quizScope, setQuizScope] = useState("subject");
   const [numMcq, setNumMcq] = useState(5);
@@ -328,17 +328,22 @@ function SubjectWorkspace() {
   const [numCards, setNumCards] = useState(10);
 
   const [deletingId, setDeletingId] = useState(null);
-  const [generatingSummary, setGeneratingSummary] = useState(false);
   const [deletingSummaryId, setDeletingSummaryId] = useState(null);
-  const [generatingQuiz, setGeneratingQuiz] = useState(false);
   const [deletingQuizId, setDeletingQuizId] = useState(null);
-  const [startingExam, setStartingExam] = useState(false);
+  const [showExamScene, setShowExamScene] = useState(false);
   const [examMinutes, setExamMinutes] = useState(30);
-  const [generatingFlashcards, setGeneratingFlashcards] = useState(false);
   const [deletingDeckId, setDeletingDeckId] = useState(null);
 
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+
+  // Still true after leaving and coming back
+  const startJob = useStartJob();
+  const isWriting = useIsWriting();
+  const generatingSummary = isWriting(`summary:${subjectId}`);
+  const generatingQuiz = isWriting(`quiz:${subjectId}`);
+  const generatingFlashcards = isWriting(`deck:${subjectId}`);
+  const startingExam = isWriting(`exam:${subjectId}`);
 
   // PDF open in the side viewer, shaped like an AI citation
   const [viewing, setViewing] = useState(null);
@@ -360,6 +365,24 @@ function SubjectWorkspace() {
     setSearchParams(tabId === "path" ? {} : { tab: tabId }, { replace: true });
   }
 
+  // The open summary is in the address too, so it can be linked to
+  const readSummary = useCallback(
+    (summaryId) =>
+      setSearchParams(
+        (params) => {
+          if (summaryId) {
+            params.set("summary", summaryId);
+          } else {
+            params.delete("summary");
+          }
+
+          return params;
+        },
+        { replace: true, preventScrollReset: true }
+      ),
+    [setSearchParams]
+  );
+
   const documentNameById = Object.fromEntries(subjectDocuments.map((document) => [document.id, document.filename]));
 
   function summarySourceLabel(summary) {
@@ -378,24 +401,13 @@ function SubjectWorkspace() {
     setSuccess("");
   }
 
-  // Called by the dropzone; resolves true when the upload worked
+  // Called by the dropzone, which shows what went wrong itself
   async function handleUpload(file) {
-    try {
-      resetMessages();
+    const result = await uploadPdf(file, subjectId);
 
-      await uploadPdf(file, subjectId);
+    refreshStudyData();
 
-      await refreshStudyData();
-
-      return true;
-    } catch (err) {
-      setError(
-        err.message ||
-          "Could not upload PDF."
-      );
-
-      return false;
-    }
+    return result;
   }
 
   async function handleDeleteDocument(document) {
@@ -433,7 +445,6 @@ function SubjectWorkspace() {
 
   async function handleGenerateSummary() {
     try {
-      setGeneratingSummary(true);
       resetMessages();
 
       const documentId =
@@ -441,27 +452,25 @@ function SubjectWorkspace() {
           ? null
           : summaryScope;
 
-      const result = await generateSummary(
-        subjectId,
-        documentId,
-        summaryType
-      );
+      const result = await startJob({
+        key: `summary:${subjectId}`,
+        title: `Summary: ${subject.name}`,
+        action: "Read",
+        work: () => generateSummary(subjectId, documentId, summaryType),
+        link: (made) => `/subjects/${subjectId}?tab=summaries&summary=${made.summary.id}`,
+        onDone: ({ summary }) =>
+          updateList("summaries", (current) => [{ ...summary, subject_id: Number(subjectId) }, ...current]),
+      });
 
-      updateList("summaries", (current) => [{ ...result.summary, subject_id: Number(subjectId) }, ...current]);
-      refreshStudyData();
-
-      setReadingSummaryId(result.summary.id);
-
-      setSuccess(
-        `Summary generated for ${result.source}.`
-      );
+      if (result) {
+        readSummary(result.summary.id);
+        setSuccess(`Summary generated for ${result.source}.`);
+      }
     } catch (err) {
       setError(
         err.message ||
           "Could not generate summary."
       );
-    } finally {
-      setGeneratingSummary(false);
     }
   }
 
@@ -496,7 +505,6 @@ function SubjectWorkspace() {
 
   async function handleGenerateQuiz() {
     try {
-      setGeneratingQuiz(true);
       resetMessages();
 
       const documentId =
@@ -504,35 +512,33 @@ function SubjectWorkspace() {
           ? null
           : quizScope;
 
-      const result = await generateQuiz(
-        subjectId,
-        documentId,
-        numMcq,
-        numWritten
-      );
+      const result = await startJob({
+        key: `quiz:${subjectId}`,
+        title: `Quiz: ${subject.name}`,
+        action: "Start",
+        work: () => generateQuiz(subjectId, documentId, numMcq, numWritten),
+        link: (made) => `/subjects/${subjectId}/quizzes/${made.quiz.id}`,
+        onDone: ({ quiz }) =>
+          updateList("quizzes", (current) => [
+            {
+              ...quiz,
+              subject_id: Number(subjectId),
+              total_questions: quiz.questions.length,
+              total_attempts: 0,
+              best_score_percent: null,
+            },
+            ...current,
+          ]),
+      });
 
-      updateList("quizzes", (current) => [
-        {
-          ...result.quiz,
-          subject_id: Number(subjectId),
-          total_questions: result.quiz.questions.length,
-          total_attempts: 0,
-          best_score_percent: null,
-        },
-        ...current,
-      ]);
-      refreshStudyData();
-
-      setSuccess(
-        `Quiz generated for ${result.source}.`
-      );
+      if (result) {
+        setSuccess(`Quiz generated for ${result.source}.`);
+      }
     } catch (err) {
       setError(
         err.message ||
           "Could not generate quiz."
       );
-    } finally {
-      setGeneratingQuiz(false);
     }
   }
 
@@ -568,24 +574,31 @@ function SubjectWorkspace() {
 
   async function handleStartExam() {
     try {
-      setStartingExam(true);
+      setShowExamScene(true);
       resetMessages();
 
-      const result = await startExam(subjectId, 15, examMinutes);
+      const result = await startJob({
+        key: `exam:${subjectId}`,
+        title: `Practice exam: ${subject.name}`,
+        action: "Start",
+        work: () => startExam(subjectId, 15, examMinutes),
+        link: (made) => `/subjects/${subjectId}/quizzes/${made.quiz.id}`,
+      });
 
-      navigate(`/subjects/${subjectId}/quizzes/${result.quiz.id}`, { viewTransition: true });
+      if (result) {
+        navigate(`/subjects/${subjectId}/quizzes/${result.quiz.id}`, { viewTransition: true });
+      }
     } catch (err) {
       setError(
         err.message ||
           "Could not generate exam."
       );
-      setStartingExam(false);
+      setShowExamScene(false);
     }
   }
 
   async function handleGenerateFlashcards() {
     try {
-      setGeneratingFlashcards(true);
       resetMessages();
 
       const documentId =
@@ -593,34 +606,33 @@ function SubjectWorkspace() {
           ? null
           : flashcardScope;
 
-      const result = await generateFlashcards(
-        subjectId,
-        documentId,
-        numCards
-      );
+      const result = await startJob({
+        key: `deck:${subjectId}`,
+        title: `Flashcards: ${subject.name}`,
+        action: "Study",
+        work: () => generateFlashcards(subjectId, documentId, numCards),
+        link: (made) => `/subjects/${subjectId}/flashcards/${made.deck.id}`,
+        onDone: ({ deck }) =>
+          updateList("decks", (current) => [
+            {
+              ...deck,
+              subject_id: Number(subjectId),
+              total_cards: deck.cards.length,
+              known_cards: 0,
+              due_cards: deck.cards.length,
+            },
+            ...current,
+          ]),
+      });
 
-      updateList("decks", (current) => [
-        {
-          ...result.deck,
-          subject_id: Number(subjectId),
-          total_cards: result.deck.cards.length,
-          known_cards: 0,
-          due_cards: result.deck.cards.length,
-        },
-        ...current,
-      ]);
-      refreshStudyData();
-
-      setSuccess(
-        `Flashcards generated for ${result.source}.`
-      );
+      if (result) {
+        setSuccess(`Flashcards generated for ${result.source}.`);
+      }
     } catch (err) {
       setError(
         err.message ||
           "Could not generate flashcards."
       );
-    } finally {
-      setGeneratingFlashcards(false);
     }
   }
 
@@ -680,7 +692,7 @@ function SubjectWorkspace() {
 
   const dueCards = flashcardDecks.reduce((sum, deck) => sum + Number(deck.due_cards || 0), 0);
 
-  const readingIndex = summaries.findIndex((summary) => summary.id === readingSummaryId);
+  const readingIndex = summaries.findIndex((summary) => String(summary.id) === searchParams.get("summary"));
 
   function renderDocuments() {
     return (
@@ -770,7 +782,7 @@ function SubjectWorkspace() {
                     <h3 className="break-words text-lg font-bold">
                       <button
                         type="button"
-                        onClick={() => setReadingSummaryId(summary.id)}
+                        onClick={() => readSummary(summary.id)}
                         className="text-left underline-offset-4 hover:underline"
                       >
                         {summarySourceLabel(summary)}
@@ -785,7 +797,7 @@ function SubjectWorkspace() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <TactileButton size="sm" icon={BookOpenText} onClick={() => setReadingSummaryId(summary.id)}>
+                    <TactileButton size="sm" icon={BookOpenText} onClick={() => readSummary(summary.id)}>
                       Read
                     </TactileButton>
 
@@ -1234,7 +1246,7 @@ function SubjectWorkspace() {
       </PageBody>
 
       <WritingScene
-        open={startingExam}
+        open={showExamScene}
         title="Writing your exam"
         detail={`Reading every lecture in ${subject?.name || "this subject"} to write 15 questions.`}
       />
@@ -1246,8 +1258,8 @@ function SubjectWorkspace() {
             summaries={summaries}
             index={readingIndex}
             sourceLabel={summarySourceLabel}
-            onGo={setReadingSummaryId}
-            onClose={() => setReadingSummaryId(null)}
+            onGo={readSummary}
+            onClose={() => readSummary(null)}
           />
         )}
       </AnimatePresence>

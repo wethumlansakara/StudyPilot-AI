@@ -43,6 +43,11 @@ export function cachedItem(key, id) {
 
 const NONE = [];
 
+// A whole cached list, or an empty one if it isn't there
+export function cachedList(key) {
+  return queryClient.getQueryData([key])?.[key] || NONE;
+}
+
 const useMe = () => useQuery({ queryKey: ["me"], queryFn: () => getCurrentUser() });
 const useProgress = () => useQuery({ queryKey: ["progress"], queryFn: () => getProgress() });
 

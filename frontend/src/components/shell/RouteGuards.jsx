@@ -2,10 +2,15 @@ import { useEffect } from "react";
 import { Link, Navigate, Outlet, ScrollRestoration, useLocation, useRouteError } from "react-router-dom";
 
 import { queryClient } from "../../api/queries";
+import { clearJobs } from "../../lib/jobs";
+import { clearPageImages } from "../../lib/pageImages";
 import { seenNumbers } from "../../lib/seenNumbers";
 import { returnPath } from "../../lib/session";
 import { usePageTitle } from "../../lib/usePageTitle";
 import AmbientCanvas from "./AmbientCanvas";
+import ConfirmHost from "./ConfirmHost";
+import JobTray from "./JobTray";
+import ShortcutsHost from "./ShortcutsHost";
 
 const isSignedIn = () => Boolean(localStorage.getItem("access_token"));
 
@@ -40,6 +45,9 @@ export function SignedIn() {
     <>
       <AmbientCanvas />
       <Outlet />
+      <JobTray />
+      <ConfirmHost />
+      <ShortcutsHost />
     </>
   );
 }
@@ -53,6 +61,8 @@ export function SignedOut() {
     if (!signedIn) {
       queryClient.clear();
       seenNumbers.clear();
+      clearJobs();
+      clearPageImages();
     }
   }, [signedIn]);
 

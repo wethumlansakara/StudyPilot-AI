@@ -1,5 +1,5 @@
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from fastapi import (
     FastAPI,
@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from pydantic import BaseModel, Field
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 from typing import Literal
@@ -75,6 +75,7 @@ from database import (
     update_subject,
     delete_subject,
     get_document,
+    move_document,
     get_document_chunks,
     get_subject_chunks,
     save_summary,
@@ -89,6 +90,7 @@ from database import (
     delete_quiz,
     save_quiz_attempt,
     get_quiz_attempts,
+    mark_written_answer,
     create_flashcard_deck,
     get_flashcard_deck,
     get_flashcards,
@@ -105,6 +107,8 @@ from database import (
     get_subject_score_breakdown,
     get_weak_topics,
     get_user_password_hash,
+    update_user_name,
+    update_user_password,
     delete_user,
     save_question,
     get_saved_questions,
@@ -474,6 +478,24 @@ class DeleteAccountRequest(BaseModel):
     password: str = Field(max_length=1024)
 
 
+class UpdateNameRequest(BaseModel):
+    name: str = Field(max_length=150)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(max_length=1024)
+    new_password: str = Field(max_length=256)
+
+
+class MoveDocumentRequest(BaseModel):
+    # None takes it out of its subject
+    subject_id: int | None
+
+
+class HighlightRequest(BaseModel):
+    text: str = Field(max_length=5000)
+
+
 class SubjectRequest(BaseModel):
     name: str = Field(max_length=255)
     description: str | None = Field(default=None, max_length=2000)
@@ -522,6 +544,11 @@ class QuizAnswerItem(BaseModel):
 
 class QuizAttemptRequest(BaseModel):
     answers: list[QuizAnswerItem] = Field(max_length=100)
+
+
+class SelfMarkRequest(BaseModel):
+    # None takes the mark back
+    is_correct: bool | None
 
 
 class FlashcardRequest(BaseModel):
@@ -979,6 +1006,72 @@ def get_me(
 
         "created_at":
             user["created_at"]
+    }
+
+
+# ============================================================
+# CHANGE MY NAME OR PASSWORD - PROTECTED
+# ============================================================
+
+@app.patch("/auth/me")
+def rename_me(
+    request: UpdateNameRequest,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+
+    name = request.name.strip()
+
+    if not name:
+        raise HTTPException(
+            status_code=400,
+            detail="Name cannot be empty."
+        )
+
+    user = update_user_name(user_id, name)
+
+    if not user:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found."
+        )
+
+    return user
+
+
+@app.post("/auth/password")
+def change_my_password(
+    request: ChangePasswordRequest,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+
+    password_hash = get_user_password_hash(user_id)
+
+    if not password_hash:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found."
+        )
+
+    if not verify_password(request.current_password, password_hash):
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect password."
+        )
+
+    if len(request.new_password) < 8:
+        raise HTTPException(
+            status_code=400,
+            detail="Password must be at least 8 characters long."
+        )
+
+    update_user_password(user_id, hash_password(request.new_password))
+
+    return {
+        "message": "Your password has been changed."
     }
 
 
@@ -2234,18 +2327,27 @@ async def call_openrouter(
 # CONVERSATION MEMORY
 # ============================================================
 
+# "[1]" or "[1, 2]" in an answer, but not the index in "list[0]"
+SOURCE_NUMBERS = re.compile(r"(?<!\w)\[\d{1,2}(?:\s*,\s*\d{1,2})*\]")
+
+
 def recent_history(
     history: list[ChatMessage]
 ) -> list[dict]:
     """
     The last few messages, each kept to a sensible length, starting
-    with one of the student's questions.
+    with one of the student's questions. Source numbers are taken out
+    of earlier answers, as [1] is another page in the next one.
     """
 
     messages = [
         {
             "role": message.role,
-            "content": message.content[:MAX_HISTORY_MESSAGE_CHARS]
+            "content": (
+                SOURCE_NUMBERS.sub("", message.content)
+                if message.role == "assistant"
+                else message.content
+            )[:MAX_HISTORY_MESSAGE_CHARS]
         }
         for message in history[-MAX_HISTORY_MESSAGES:]
     ]
@@ -2303,6 +2405,20 @@ def retrieve_for_conversation(
 # ============================================================
 # PREPARE A TUTOR ANSWER
 # ============================================================
+
+# The app typesets what is between dollar signs
+MATH_RULE = (
+    "Write mathematics as LaTeX between dollar signs, like "
+    "$E = mc^2$, or between $$ for a formula on its own line."
+)
+
+# The same inside JSON, where a backslash has to be doubled
+JSON_MATH_RULE = (
+    "Write mathematics as LaTeX between dollar signs, like "
+    "$E = mc^2$. This is JSON, so double every backslash in it: "
+    "\\\\frac, not \\frac."
+)
+
 
 async def prepare_answer(
     request: AskRequest,
@@ -2383,12 +2499,30 @@ async def prepare_answer(
             detail=f"No relevant study material was found in {scope_description}."
         )
 
+    # One citation per document page, carrying the passage the
+    # answer was grounded in so the viewer can show it. The AI cites
+    # them by their place in this list, starting from 1.
+    sources = []
+    source_numbers = {}
     context_parts = []
 
     for item in relevant_chunks:
+        source_key = (item["document_id"], item["page"])
+
+        if source_key not in source_numbers:
+            sources.append(
+                {
+                    "document_id": item["document_id"],
+                    "filename": item["filename"],
+                    "page": item["page"],
+                    "snippet": item["text"]
+                }
+            )
+            source_numbers[source_key] = len(sources)
+
         context_parts.append(
             f"""
-SOURCE
+SOURCE [{source_numbers[source_key]}]
 File: {item['filename']}
 Page: {item['page']}
 Similarity: {item['similarity_score']}
@@ -2421,10 +2555,14 @@ IMPORTANT RULES:
 8. When useful, organize explanations using short sections
    or bullet points.
 9. Do not use information outside of {scope_description}.
+10. End each statement taken from the context with the number of
+    its source in square brackets, like [1] or [1][2]. Use only
+    the numbers given, and do not list the sources at the end.
+11. {MATH_RULE}
 """
 
     if history:
-        system_prompt += """10. Earlier messages show what a follow-up such as "explain
+        system_prompt += """12. Earlier messages show what a follow-up such as "explain
     that more simply" or "give me an example" refers to. Facts
     must still come from the lecture context.
 """
@@ -2448,25 +2586,6 @@ STUDENT QUESTION:
 Answer the student's question using only the lecture context
 from the selected scope.
 """
-
-    # One citation per document page, carrying the passage the
-    # answer was grounded in so the viewer can show it.
-    sources = []
-    seen_sources = set()
-
-    for item in relevant_chunks:
-        source_key = (item["document_id"], item["page"])
-
-        if source_key not in seen_sources:
-            seen_sources.add(source_key)
-            sources.append(
-                {
-                    "document_id": item["document_id"],
-                    "filename": item["filename"],
-                    "page": item["page"],
-                    "snippet": item["text"]
-                }
-            )
 
     return {
         "messages": [
@@ -2804,7 +2923,7 @@ IMPORTANT RULES:
 3. Write in clear, student-friendly language.
 4. Use Markdown formatting (headings, bullet points) where it
    improves readability.
-"""
+""" + f"5. {MATH_RULE}\n"
 
 BATCH_SUMMARY_SYSTEM_PROMPT = """
 You are StudyPilot AI. Summarize the excerpt below concisely
@@ -3199,7 +3318,7 @@ IMPORTANT RULES:
 6. "topic" should name the specific concept the question tests
    (e.g. "Sensor Accuracy", "TCP Handshake"), reused consistently
    when multiple questions cover the same concept.
-"""
+""" + f"7. {JSON_MATH_RULE}\n"
 
 
 # ============================================================
@@ -3220,6 +3339,44 @@ def unwrap_json_list(data):
     return data
 
 
+# LaTeX commands that start like a JSON escape: "\times" would be
+# read as a tab and "imes", and "\frac" as a form feed and "rac"
+_LATEX_LIKE_ESCAPES = re.compile(
+    r"(?:bar|begin|beta|big|binom|bmod|boldsymbol|bot|bullet"
+    r"|flat|forall|frac"
+    r"|nabla|ne|neg|neq|nmid|not|notin|nu"
+    r"|rangle|rceil|rfloor|rho|right|rightarrow"
+    r"|tan|tanh|tau|text|textbf|tfrac|therefore|theta|tilde|times|to|top|triangle"
+    r")(?![a-zA-Z])"
+)
+
+
+def repair_latex_escapes(text: str) -> str:
+    """
+    Double the backslashes of LaTeX commands that a model forgot to
+    escape in its JSON. Real JSON escapes are left as they are.
+    """
+
+    def repair(match):
+        following = match.string[match.start() + 1:match.start() + 20]
+
+        if following[:1] in ('"', "\\", "/"):
+            return match.group()
+
+        if following[:1] == "u":
+            valid = re.match(r"u[0-9a-fA-F]{4}", following)
+        else:
+            valid = (
+                following[:1] in tuple("bfnrt")
+                and not _LATEX_LIKE_ESCAPES.match(following)
+            )
+
+        return match.group() if valid else "\\" + match.group()
+
+    # Takes the next character along, so an escaped backslash counts once
+    return re.sub(r"\\[\s\S]", repair, text)
+
+
 def parse_quiz_questions(raw_text: str):
     """
     Parse and validate the LLM's JSON quiz response into a clean
@@ -3231,6 +3388,8 @@ def parse_quiz_questions(raw_text: str):
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
+
+    text = repair_latex_escapes(text)
 
     try:
         data = json.loads(text)
@@ -3924,6 +4083,52 @@ def submit_quiz_attempt(
 
 
 # ============================================================
+# SELF-MARK A WRITTEN ANSWER - PROTECTED
+# ============================================================
+
+@app.patch("/quizzes/{quiz_id}/attempts/{attempt_id}/answers/{question_id}")
+def self_mark_answer(
+    quiz_id: int,
+    attempt_id: int,
+    question_id: int,
+    request: SelfMarkRequest,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+
+    try:
+
+        attempt = mark_written_answer(
+            attempt_id=attempt_id,
+            quiz_id=quiz_id,
+            user_id=user_id,
+            question_id=question_id,
+            is_correct=request.is_correct
+        )
+
+    except Exception:
+
+        logger.exception("Could not save a self-marked answer")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not save your mark. Please try again."
+        )
+
+    if not attempt:
+        raise HTTPException(
+            status_code=404,
+            detail="That written answer was not found."
+        )
+
+    return {
+        "message": "Answer marked successfully",
+        "attempt": attempt
+    }
+
+
+# ============================================================
 # LIST ATTEMPTS FOR ONE QUIZ - PROTECTED
 # ============================================================
 
@@ -3999,7 +4204,7 @@ IMPORTANT RULES:
    definition or explanation being tested.
 6. Cover a range of distinct concepts from the material. Do not
    create multiple cards for the same idea.
-"""
+""" + f"7. {JSON_MATH_RULE}\n"
 
 
 # ============================================================
@@ -4017,6 +4222,8 @@ def parse_flashcards(raw_text: str):
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
+
+    text = repair_latex_escapes(text)
 
     try:
         data = json.loads(text)
@@ -4749,6 +4956,37 @@ def list_documents(
 
 
 # ============================================================
+# MOVE A DOCUMENT TO ANOTHER SUBJECT
+# ============================================================
+
+@app.patch("/documents/{document_id}")
+def edit_document(
+    document_id: int,
+    request: MoveDocumentRequest,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+
+    document = move_document(
+        document_id=document_id,
+        user_id=user_id,
+        subject_id=request.subject_id
+    )
+
+    if not document:
+        raise HTTPException(
+            status_code=404,
+            detail="Document or subject not found."
+        )
+
+    return {
+        "message": "Document moved successfully",
+        "document": document
+    }
+
+
+# ============================================================
 # DELETE ONE DOCUMENT
 # ============================================================
 
@@ -4899,6 +5137,136 @@ def download_document_file(
         content_disposition_type="inline",
         headers={"Cache-Control": "private, no-store"}
     )
+
+
+# ============================================================
+# PAGE PICTURES - PROTECTED
+# ============================================================
+
+# Wide enough to read on a sharp screen. A very tall page is kept to a
+# sensible number of pixels instead.
+MAX_PAGE_IMAGE_WIDTH = 2000
+MAX_PAGE_IMAGE_PIXELS = 8_000_000
+
+
+@contextmanager
+def open_stored_page(
+    document_id: int,
+    page_number: int,
+    user_id: int
+):
+    """
+    Open one page of a stored PDF. 404 if the document isn't theirs,
+    the original wasn't kept, or there is no such page.
+    """
+
+    document = get_document(
+        document_id=document_id,
+        user_id=user_id
+    )
+
+    path = document and storage.resolve_stored_path(document["file_path"])
+
+    if not path or not 1 <= page_number <= document["total_pages"]:
+        raise HTTPException(
+            status_code=404,
+            detail="There is no picture of this page."
+        )
+
+    with _pymupdf_lock, pymupdf.open(path, filetype="pdf") as pdf:
+        yield pdf[page_number - 1]
+
+
+def find_passage(
+    page,
+    passage: str
+) -> list[dict]:
+    """
+    Where a passage is on a page: one box per line, as fractions of
+    the page's width and height. Spaces are ignored, since the stored
+    text has had its line breaks taken out. Empty if it isn't there.
+    """
+
+    wanted = "".join(passage.split())
+    words = page.get_text("words")
+    text = "".join("".join(word[4].split()) for word in words)
+    start = text.find(wanted) if wanted else -1
+
+    if start == -1:
+        return []
+
+    end = start + len(wanted)
+    lines = {}
+    position = 0
+
+    for word in words:
+        length = len("".join(word[4].split()))
+
+        if position < end and position + length > start:
+            box = pymupdf.Rect(word[:4])
+            line = (word[5], word[6])
+            lines[line] = lines[line] | box if line in lines else box
+
+        position += length
+
+    # A turned page is measured as it was before turning
+    boxes = [box * page.rotation_matrix for box in lines.values()]
+
+    return [
+        {
+            "x": box.x0 / page.rect.width,
+            "y": box.y0 / page.rect.height,
+            "width": box.width / page.rect.width,
+            "height": box.height / page.rect.height
+        }
+        for box in boxes
+    ]
+
+
+@app.get("/documents/{document_id}/pages/{page_number}/image")
+def view_page_image(
+    document_id: int,
+    page_number: int,
+    width: int = 1200,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+
+    width = max(80, min(width, MAX_PAGE_IMAGE_WIDTH))
+
+    with open_stored_page(document_id, page_number, user_id) as page:
+        size = page.rect
+        zoom = min(
+            width / size.width,
+            (MAX_PAGE_IMAGE_PIXELS / (size.width * size.height)) ** 0.5
+        )
+        image = page.get_pixmap(
+            matrix=pymupdf.Matrix(zoom, zoom),
+            alpha=False
+        ).pil_tobytes(format="WEBP", quality=85)
+
+    return Response(
+        image,
+        media_type="image/webp",
+        headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@app.post("/documents/{document_id}/pages/{page_number}/highlight")
+def locate_passage(
+    document_id: int,
+    page_number: int,
+    request: HighlightRequest,
+    user_id: int = Depends(
+        get_current_user_id
+    )
+):
+
+    with open_stored_page(document_id, page_number, user_id) as page:
+        return {
+            "boxes": find_passage(page, request.text)
+        }
 
 
 # ============================================================

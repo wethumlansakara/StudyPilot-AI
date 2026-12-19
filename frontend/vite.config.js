@@ -10,10 +10,12 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       output: {
-        // The 3D stack is only fetched by pages with a 3D scene. Split up, it
-        // downloads in parallel and stays cached when our own code changes.
+        // The 3D stack is only fetched by pages with a 3D scene, and KaTeX by
+        // ones with formulas. Split up, they download in parallel and stay
+        // cached when our own code changes.
         codeSplitting: {
           groups: [
+            { name: "katex", test: /node_modules[\\/]katex[\\/].*\.m?js$/ },
             { name: "three-core", test: /node_modules[\\/]three[\\/]build[\\/]three\.core/ },
             { name: "three-renderer", test: /node_modules[\\/]three[\\/]build[\\/]three\.module/ },
           ],

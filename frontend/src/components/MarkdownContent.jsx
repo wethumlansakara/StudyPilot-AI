@@ -1,5 +1,32 @@
+import { createContext, memo, use, useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+
+import { remarkCitations } from "../lib/citations";
+import { hasMath, tidyMath, useMathPlugins } from "../lib/math";
+
+const CitationContext = createContext(null);
+
+const KATEX = { errorColor: "currentColor" };
+
+// A source's number inside an answer. Opens the page it stands for.
+function SourceMark({ number }) {
+  const { sources, onCite } = use(CitationContext);
+  const source = sources[number - 1];
+
+  return (
+    <button
+      type="button"
+      onClick={() => onCite(source)}
+      disabled={!source.document_id}
+      aria-label={`Source ${number}: ${source.filename}, page ${source.page}`}
+      title={`${source.filename}, page ${source.page}`}
+      className="relative mx-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-marker px-1 align-[0.15em] text-xs font-bold tabular-nums text-ink transition after:absolute after:-inset-2 hover:shadow-[0_0_0_3px_rgb(255_221_74/0.4)] disabled:cursor-default"
+    >
+      {number}
+    </button>
+  );
+}
 
 const components = {
   h1: ({ children }) => (
@@ -43,16 +70,22 @@ const components = {
   em: ({ children }) => (
     <em className="italic">{children}</em>
   ),
-  a: ({ children, href }) => (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="text-brand-500 underline underline-offset-2 hover:text-brand-400"
-    >
-      {children}
-    </a>
-  ),
+  a: ({ children, href }) => {
+    const [, source] = href?.match(/^#source-(\d+)$/) || [];
+
+    return source ? (
+      <SourceMark number={Number(source)} />
+    ) : (
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        className="text-brand-500 underline underline-offset-2 hover:text-brand-400"
+      >
+        {children}
+      </a>
+    );
+  },
   blockquote: ({ children }) => (
     <blockquote className="mb-3 border-l-2 border-brand-500/50 pl-4 italic text-foreground-soft last:mb-0">
       {children}
@@ -92,21 +125,41 @@ const components = {
   ),
 };
 
-function MarkdownContent({ content, className = "" }) {
+// With `sources` and onCite(source), the numbers an answer cites them by
+// become buttons
+function MarkdownContent({ content, className = "", sources, onCite }) {
+  const needsMath = Boolean(content) && hasMath(content);
+  const math = useMathPlugins(needsMath);
+  const citing = useMemo(() => ({ sources, onCite }), [sources, onCite]);
+
   if (!content) {
     return null;
   }
 
+  const remarkPlugins = [remarkGfm];
+
+  if (math) {
+    remarkPlugins.push(math.remarkMath);
+  }
+
+  if (onCite && sources?.length > 0) {
+    remarkPlugins.push([remarkCitations, sources.length]);
+  }
+
   return (
-    <div className={`break-words text-base ${className}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={components}
-      >
-        {content}
-      </ReactMarkdown>
-    </div>
+    <CitationContext value={citing}>
+      <div className={`break-words text-base ${className}`}>
+        <ReactMarkdown
+          remarkPlugins={remarkPlugins}
+          rehypePlugins={math ? [[math.rehypeKatex, KATEX]] : undefined}
+          components={components}
+        >
+          {math ? tidyMath(content) : content}
+        </ReactMarkdown>
+      </div>
+    </CitationContext>
   );
 }
 
-export default MarkdownContent;
+// Parsing is slow, and a chat re-renders with every few words of a new answer
+export default memo(MarkdownContent);

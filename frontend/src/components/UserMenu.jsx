@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnimatePresence, m } from "framer-motion";
-import { Bookmark, LogOut, Moon, ShieldCheck, Sun, User as UserIcon } from "lucide-react";
+import { Bookmark, Keyboard, LogOut, Moon, ShieldCheck, Sun, User as UserIcon } from "lucide-react";
 
+import { openShortcuts } from "../lib/shortcuts";
 import { useTheme } from "../theme/useTheme";
 
 function initialsOf(name) {
@@ -135,6 +136,19 @@ function UserMenu({ user, placement = "down" }) {
               <UserIcon size={16} />
               Profile
             </Link>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                openShortcuts();
+              }}
+              className="hidden w-full items-center gap-2.5 min-h-11 rounded-xl px-3 text-sm text-foreground-soft transition hover:bg-hover hover:text-foreground lg:flex"
+            >
+              <Keyboard size={16} />
+              Keyboard shortcuts
+            </button>
 
             {user?.is_admin && (
               <Link

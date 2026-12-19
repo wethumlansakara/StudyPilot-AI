@@ -16,6 +16,17 @@ export function expireSession() {
   window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
 }
 
+// Whose session this is, read from the token, or "" without one
+export function currentUserId() {
+  try {
+    const [, payload] = localStorage.getItem("access_token").split(".");
+
+    return JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))).sub;
+  } catch {
+    return "";
+  }
+}
+
 // The page someone was sent to the login page from, or Home
 export function returnPath(location) {
   return location.state?.from || "/dashboard";

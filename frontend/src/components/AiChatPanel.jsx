@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, m } from "framer-motion";
 import {
   ArrowUp,
@@ -17,9 +17,10 @@ import {
 import {
   deleteSavedQuestion,
   saveQuestion,
-  streamStudyPilot,
 } from "../api/api";
-import { queryClient } from "../api/queries";
+import { queryClient, updateList, useSavedQuestions } from "../api/queries";
+import { ask, chatKey, clearChat, stopAnswer, updateEntry, useChat } from "../lib/chats";
+import { withoutCitations } from "../lib/citations";
 import MarkdownContent from "./MarkdownContent";
 import BookmarkButton from "./BookmarkButton";
 import CitationViewer from "./CitationViewer";
@@ -34,28 +35,6 @@ const STARTERS = [
   { icon: ListChecks, text: "Give me 3 exam-style questions with answers." },
   { icon: Target, text: "What should I revise first, and why?" },
 ];
-
-// How much of the conversation goes along with a follow-up question
-const HISTORY_EXCHANGES = 3;
-const HISTORY_ANSWER_CHARS = 4000;
-
-// Text arrives in uneven bursts. It's shown at a steady pace instead, a
-// share of what's waiting at a time, so it never falls far behind.
-const REVEAL_MS = 40;
-const REVEAL_SHARE = 6;
-
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// Finished answers, as the messages the backend expects
-function historyFrom(entries) {
-  return entries
-    .filter((entry) => entry.answer && !entry.error)
-    .slice(-HISTORY_EXCHANGES)
-    .flatMap((entry) => [
-      { role: "user", content: entry.question },
-      { role: "assistant", content: entry.answer.slice(0, HISTORY_ANSWER_CHARS) },
-    ]);
-}
 
 const BUBBLE_SPRING = { type: "spring", stiffness: 320, damping: 30 };
 
@@ -149,14 +128,14 @@ function AiChatPanel({
   visible = true,
   className = "h-[36rem]",
 }) {
-  const [chatHistory, setChatHistory] = useState([]);
+  const key = chatKey(scopeType, scopeId);
+  const { entries: chatHistory, asking } = useChat(key);
+  const { data: savedQuestions } = useSavedQuestions();
+  const [savingId, setSavingId] = useState(null);
   const [question, setQuestion] = useState("");
-  const [asking, setAsking] = useState(false);
-
-  // The request being answered, so it can be stopped
-  const requestRef = useRef(null);
   // Keep the new answer in view until the student scrolls for themselves
   const followRef = useRef(false);
+  const openedRef = useRef(false);
 
   const scrollRef = useRef(null);
   const inputRef = useRef(null);
@@ -171,8 +150,15 @@ function AiChatPanel({
   const bookmarkSubjectId =
     subjectId ?? (scopeType === "subject" ? scopeId : null);
 
-  // Leaving the page stops the answer
-  useEffect(() => () => requestRef.current?.abort(), []);
+  // Open an earlier conversation where it ended
+  useLayoutEffect(() => {
+    const list = scrollRef.current;
+
+    if (visible && !openedRef.current) {
+      openedRef.current = true;
+      list.scrollTop = list.scrollHeight;
+    }
+  }, [visible]);
 
   // Scroll the message list itself (not the page). This follows the text
   // down, but stops once the question reaches the top, so a long answer can
@@ -208,111 +194,55 @@ function AiChatPanel({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [visible]);
 
-  async function handleAsk(text = question, previous = chatHistory) {
+  async function handleAsk(text = question, replace) {
     const trimmedQuestion = text.trim();
 
     if (!trimmedQuestion || asking) {
       return;
     }
 
-    const id = `${Date.now()}-${previous.length}`;
-    const request = new AbortController();
-
-    requestRef.current = request;
     followRef.current = true;
-
     setQuestion("");
-    setAsking(true);
-    setChatHistory([
-      ...previous,
-      { id, question: trimmedQuestion, answer: "", sources: [], streaming: true },
-    ]);
 
-    let received = "";
-    let shown = 0;
+    const unanswered = await ask(key, trimmedQuestion, {
+      subjectId: scopeType === "subject" ? scopeId : null,
+      documentId: scopeType === "document" ? scopeId : null,
+      replace,
+    });
 
-    const reveal = setInterval(() => {
-      if (shown < received.length) {
-        shown += Math.max(2, Math.ceil((received.length - shown) / REVEAL_SHARE));
-        updateEntry(id, { answer: received.slice(0, shown) });
-      }
-    }, REVEAL_MS);
-
-    try {
-      const result = await streamStudyPilot(trimmedQuestion, {
-        subjectId: scopeType === "subject" ? scopeId : null,
-        documentId: scopeType === "document" ? scopeId : null,
-        history: historyFrom(previous),
-        signal: request.signal,
-        onSources: (sources) => updateEntry(id, { sources }),
-        onToken: (piece) => {
-          received += piece;
-        },
-      });
-
-      // Let the last words appear at the same pace. Timers crawl in a
-      // background tab, so skip that there.
-      while (shown < received.length && !request.signal.aborted && !document.hidden) {
-        await wait(REVEAL_MS);
-      }
-
-      updateEntry(id, { answer: result.answer, sources: result.sources || [] });
-    } catch (err) {
-      if (!request.signal.aborted) {
-        updateEntry(id, {
-          answer: received,
-          error: err.message || "Could not get an AI answer.",
-        });
-      } else if (received) {
-        // Stopped part way: what was written is still worth keeping
-        updateEntry(id, { answer: received });
-      } else {
-        setChatHistory((current) => current.filter((entry) => entry.id !== id));
-        setQuestion((current) => current || trimmedQuestion);
-      }
-    } finally {
-      clearInterval(reveal);
-      updateEntry(id, { streaming: false });
-      setAsking(false);
-      inputRef.current?.focus({ preventScroll: true });
-
-      // The question counts towards today's activity
-      queryClient.invalidateQueries({ queryKey: ["progress"] });
+    if (unanswered) {
+      setQuestion((current) => current || unanswered);
     }
-  }
 
-  function handleRetry(entry) {
-    handleAsk(entry.question, chatHistory.filter((item) => item.id !== entry.id));
+    inputRef.current?.focus({ preventScroll: true });
   }
 
   function handleNewChat() {
-    setChatHistory([]);
+    clearChat(key);
     setActiveCitation(null);
     inputRef.current?.focus({ preventScroll: true });
   }
 
-  function updateEntry(entryId, changes) {
-    setChatHistory((current) =>
-      current.map((entry) =>
-        entry.id === entryId ? { ...entry, ...changes } : entry
-      )
-    );
-  }
+  // It may have been removed on the Saved page since
+  const isSaved = (entry) =>
+    Boolean(entry.savedId) && (!savedQuestions || savedQuestions.some((item) => item.id === entry.savedId));
 
   async function handleToggleSave(entry) {
-    if (entry.saving) {
+    if (savingId) {
       return;
     }
 
-    updateEntry(entry.id, { saving: true, saveError: "" });
+    setSavingId(entry.id);
+    updateEntry(key, entry.id, { saveError: "" });
 
     try {
-      if (entry.savedId) {
+      if (isSaved(entry)) {
         await deleteSavedQuestion(entry.savedId);
 
-        updateEntry(entry.id, { savedId: null });
+        updateList("saved_questions", (current) => current.filter((item) => item.id !== entry.savedId));
+        updateEntry(key, entry.id, { savedId: null });
       } else {
-        const result = await saveQuestion({
+        const { saved_question: saved } = await saveQuestion({
           question: entry.question,
           answer: entry.answer,
           sourceType: "ai_chat",
@@ -320,18 +250,15 @@ function AiChatPanel({
           citations: entry.sources,
         });
 
-        updateEntry(entry.id, {
-          savedId: result.saved_question.id,
-        });
+        updateList("saved_questions", (current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
+        updateEntry(key, entry.id, { savedId: saved.id });
       }
+
+      queryClient.invalidateQueries({ queryKey: ["saved_questions"] });
     } catch (err) {
-      updateEntry(entry.id, {
-        saveError:
-          err.message ||
-          "Could not update this bookmark.",
-      });
+      updateEntry(key, entry.id, { saveError: err.message || "Could not update this bookmark." });
     } finally {
-      updateEntry(entry.id, { saving: false });
+      setSavingId(null);
     }
   }
 
@@ -441,6 +368,8 @@ function AiChatPanel({
                   <div className="min-w-0 flex-1 pt-1.5" aria-busy={entry.streaming}>
                     <MarkdownContent
                       content={entry.answer}
+                      sources={entry.sources}
+                      onCite={setActiveCitation}
                       className={`sm:text-[17px] ${entry.streaming ? "typing-cursor" : ""}`}
                     />
 
@@ -455,7 +384,7 @@ function AiChatPanel({
                         <p className="font-medium">{entry.error}</p>
                         <button
                           type="button"
-                          onClick={() => handleRetry(entry)}
+                          onClick={() => handleAsk(entry.question, entry.id)}
                           disabled={asking}
                           className="mt-2 flex items-center gap-1.5 font-semibold underline underline-offset-4"
                         >
@@ -467,10 +396,10 @@ function AiChatPanel({
 
                     {!entry.streaming && !entry.error && (
                       <div className="-ml-3 mt-3 flex items-center gap-1">
-                        <CopyButton text={entry.answer} />
+                        <CopyButton text={withoutCitations(entry.answer)} />
                         <BookmarkButton
-                          saved={!!entry.savedId}
-                          busy={entry.saving}
+                          saved={isSaved(entry)}
+                          busy={savingId === entry.id}
                           onToggle={() => handleToggleSave(entry)}
                         />
                       </div>
@@ -513,7 +442,7 @@ function AiChatPanel({
 
             <m.button
               type="button"
-              onClick={() => (asking ? requestRef.current?.abort() : handleAsk())}
+              onClick={() => (asking ? stopAnswer(key) : handleAsk())}
               disabled={!asking && (!hasMaterial || !question.trim())}
               whileTap={{ scale: 0.9 }}
               aria-label={asking ? "Stop answering" : "Send question"}

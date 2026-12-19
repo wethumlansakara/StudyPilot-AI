@@ -66,7 +66,6 @@ function AiAssistant() {
   const [uploading, setUploading] = useState(false);
   const [filter, setFilter] = useState("");
 
-  const [error, setError] = useState("");
   const [readyMessage, setReadyMessage] = useState("");
 
   const linkedDocument = documents.find((doc) => String(doc.id) === searchParams.get("document"));
@@ -106,41 +105,33 @@ function AiAssistant() {
     }
   }
 
-  // Called by the dropzone; resolves true when the upload worked
+  // Called by the dropzone, which shows what went wrong itself
   async function handleUpload(file) {
     try {
       setUploading(true);
-      setError("");
-      setReadyMessage("");
 
-      const result = await uploadPdf(
-        file,
-        uploadSubjectId || null
-      );
-
-      await refreshStudyData();
-
-      setScope({
-        type: "document",
-        id: result.document_id,
-        label: result.filename,
-      });
-
-      setReadyMessage(
-        `${result.filename} is ready. Ask anything about it.`
-      );
-
-      setShowUpload(false);
-
-      return true;
-    } catch (err) {
-      setError(
-        err.message || "We couldn't process this PDF."
-      );
-
-      return false;
+      return await uploadPdf(file, uploadSubjectId || null);
     } finally {
       setUploading(false);
+    }
+  }
+
+  // Straight to asking about them. One that failed keeps the dialog open.
+  async function handleUploaded(results, failed) {
+    await refreshStudyData();
+
+    const [first] = results;
+
+    if (results.length === 1) {
+      setScope({ type: "document", id: first.document_id, label: first.filename });
+      setReadyMessage(`${first.filename} is ready. Ask anything about it.`);
+    } else {
+      setScope(EVERYTHING);
+      setReadyMessage(`${results.length} PDFs are ready. Ask anything about them.`);
+    }
+
+    if (failed === 0) {
+      setShowUpload(false);
     }
   }
 
@@ -154,7 +145,7 @@ function AiAssistant() {
       : null;
 
   const dropzone = (
-    <PdfDropzone onUpload={handleUpload}>
+    <PdfDropzone onUpload={handleUpload} onFinished={handleUploaded}>
       <Select
         aria-label="Subject for this upload"
         value={uploadSubjectId}
@@ -183,8 +174,6 @@ function AiAssistant() {
       />
 
       <PageBody width="max-w-7xl">
-        {error && !showUpload && <Alert className="mb-5">{error}</Alert>}
-
         {loading ? (
           <Loading label="Loading your study materials">
             <TutorSkeleton />
@@ -297,7 +286,7 @@ function AiAssistant() {
               )}
 
               <AiChatPanel
-                // A new scope starts a fresh conversation
+                // Each scope has its own conversation
                 key={`${scope.type}-${scope.id}`}
                 scopeType={scope.type}
                 scopeId={scope.id}
@@ -316,10 +305,9 @@ function AiAssistant() {
           <Dialog labelledBy="upload-title" onClose={() => setShowUpload(false)} busy={uploading} className="max-w-xl">
             <div className="overflow-y-auto p-5 sm:p-7">
               <div className="mb-5 flex items-center justify-between">
-                <h2 id="upload-title" className="text-2xl font-bold">Upload a PDF</h2>
+                <h2 id="upload-title" className="text-2xl font-bold">Upload PDFs</h2>
                 <IconButton icon={X} size={20} label="Close" onClick={() => setShowUpload(false)} disabled={uploading} />
               </div>
-              {error && <Alert className="mb-4">{error}</Alert>}
               {dropzone}
             </div>
           </Dialog>

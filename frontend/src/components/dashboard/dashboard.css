@@ -1,6 +1,11 @@
 /* The dashboard is one open page: no cards, just space, hairlines and a
    little light in the air. */
 
+/* Whatever gets focus, or is jumped to, stays clear of the bars on top */
+html:has(.mini-header) {
+  scroll-padding-top: 8rem;
+}
+
 /* ---------- Numbers in a line, a hairline between each ---------- */
 
 .stat-line {

@@ -5,6 +5,7 @@ import { CalendarDays, KeyRound, Layers, Mail, RotateCcw, ShieldCheck, Target, T
 
 import { deleteMyAccount } from "../api/api";
 import { refreshStudyData } from "../api/queries";
+import { NameForm, PasswordForm } from "../components/AccountForms";
 import PageBody from "../components/PageBody";
 import PageHeader from "../components/PageHeader";
 import Alert from "../components/ui/Alert";
@@ -13,6 +14,7 @@ import StatTiles from "../components/ui/StatTiles";
 import TactileButton from "../components/ui/TactileButton";
 import TextField from "../components/ui/TextField";
 import { formatDate, initials } from "../components/ui/helpers";
+import { forgetMyChats } from "../lib/chats";
 
 function Profile() {
   const navigate = useNavigate();
@@ -20,6 +22,10 @@ function Profile() {
   // Study stats are a bonus: the profile still works without them
   const { user, progress, error: loadError } = useOutletContext();
   const overview = progress?.overview;
+
+  // The row being changed: "name", "password" or none
+  const [editing, setEditing] = useState(null);
+  const [changed, setChanged] = useState("");
 
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deletePassword, setDeletePassword] = useState("");
@@ -46,6 +52,7 @@ function Profile() {
 
       await deleteMyAccount(deletePassword);
 
+      forgetMyChats();
       localStorage.removeItem("access_token");
       navigate("/login");
     } catch (err) {
@@ -63,8 +70,9 @@ function Profile() {
       : null;
 
   const details = user && [
-    { icon: User, label: "Name", value: user.name },
+    { icon: User, label: "Name", value: user.name, edit: "name", form: NameForm },
     { icon: Mail, label: "Email", value: user.email },
+    { icon: KeyRound, label: "Password", value: "••••••••", edit: "password", form: PasswordForm },
     { icon: CalendarDays, label: "Member since", value: formatDate(user.created_at) },
     { icon: ShieldCheck, label: "Role", value: user.is_admin ? "Administrator" : "Student" },
   ];
@@ -112,14 +120,49 @@ function Profile() {
 
             <section>
               <h2 className="text-xl font-bold">Account details</h2>
+              {changed && (
+                <Alert tone="success" onDismiss={() => setChanged("")} className="mt-4">
+                  {changed}
+                </Alert>
+              )}
               <dl className="open-list mt-4">
-                {details.map(({ icon: Icon, label, value }) => (
-                  <div key={label} className="grid grid-cols-1 gap-x-4 gap-y-1 py-4 sm:grid-cols-[13rem_1fr] sm:items-center">
+                {details.map(({ icon: Icon, label, value, edit, form: Form }) => (
+                  <div key={label} className="grid grid-cols-1 gap-x-4 py-2.5 sm:grid-cols-[13rem_1fr] sm:items-center">
                     <dt className="flex items-center gap-3 text-foreground-soft">
                       <Icon size={18} className="text-muted-foreground" />
                       {label}
                     </dt>
-                    <dd className="min-w-0 break-words font-semibold max-sm:pl-7.5">{value}</dd>
+                    <dd className="flex min-h-11 min-w-0 items-center justify-between gap-4 font-semibold max-sm:pl-7.5">
+                      {edit && editing === edit ? (
+                        <div className="min-w-0 flex-1 font-normal">
+                          <Form
+                            user={user}
+                            onDone={(message) => {
+                              setEditing(null);
+                              setChanged(message);
+                            }}
+                            onCancel={() => setEditing(null)}
+                          />
+                        </div>
+                      ) : (
+                        <>
+                          <span className="min-w-0 break-words">{value}</span>
+                          {edit && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setChanged("");
+                                setEditing(edit);
+                              }}
+                              aria-label={`Change ${edit}`}
+                              className="h-11 shrink-0 rounded-full px-4 text-brand-500 transition-colors hover:bg-brand-500/12"
+                            >
+                              Change
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </dd>
                   </div>
                 ))}
               </dl>

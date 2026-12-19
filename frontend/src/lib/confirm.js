@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 // `if (await confirmAction({ title, text, action }))` in place of
-// window.confirm. <ConfirmHost> in the app shell shows the dialog.
+// window.confirm. <ConfirmHost>, on every signed-in page, shows the dialog.
 
 const listeners = new Set();
 

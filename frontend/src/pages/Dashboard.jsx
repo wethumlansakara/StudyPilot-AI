@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router-dom";
-import { m } from "framer-motion";
+import { m, useReducedMotion } from "framer-motion";
 import {
   ArrowRight,
   Bookmark,
@@ -19,6 +19,8 @@ import {
 import { generateQuiz, startExam } from "../api/api";
 import { refreshStudyData } from "../api/queries";
 import MasteryOrb3D from "../components/dashboard/MasteryOrb3D";
+import MiniHeader from "../components/dashboard/MiniHeader";
+import { useHeroScroll } from "../components/dashboard/useHeroScroll";
 import LearningPath from "../components/LearningPath";
 import WritingScene from "../components/WritingScene";
 import ScoreRing from "../components/ui/ScoreRing";
@@ -28,6 +30,7 @@ import { DashboardSkeleton, Loading } from "../components/ui/Skeletons";
 import TactileButton from "../components/ui/TactileButton";
 import { plural, scoreTone, subjectStyle, TONE_TEXT } from "../components/ui/helpers";
 import { currentWeek } from "../lib/activity";
+import { useIsWriting, useStartJob } from "../lib/jobs";
 import { buildStudyPath, stageUrl } from "../lib/studyPath";
 import { useMagnet } from "../lib/useMagnet";
 import { usePageTitle } from "../lib/usePageTitle";
@@ -39,6 +42,13 @@ const RISE = {
   hidden: { opacity: 0, y: 22 },
   show: { opacity: 1, y: 0, transition: { type: "spring", stiffness: 240, damping: 26 } },
 };
+
+// Further down, they come up from a little deeper as you reach them
+const LIFT = {
+  hidden: { opacity: 0, y: 30, scale: 0.97 },
+  show: { opacity: 1, y: 0, scale: 1, transition: { type: "spring", stiffness: 220, damping: 27 } },
+};
+const ON_REACHED = { initial: "hidden", whileInView: "show", viewport: { once: true, amount: 0.2 } };
 
 // Makes the whole row a link or button
 const STRETCHED = "after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:rounded-xl focus-visible:after:outline-2 focus-visible:after:outline-brand-400";
@@ -156,7 +166,7 @@ function RailAction({ action }) {
   const magnet = useMagnet(0.07);
 
   return (
-    <m.li variants={RISE} className="group" onPointerMove={magnet.onPointerMove} onPointerLeave={magnet.onPointerLeave}>
+    <m.li variants={LIFT} className="group" onPointerMove={magnet.onPointerMove} onPointerLeave={magnet.onPointerLeave}>
       <m.div style={magnet.style} className="flex h-full flex-col gap-2 px-4 py-5 sm:flex-row sm:items-center sm:gap-3.5 lg:py-6">
         <span className="lit-icon max-sm:-ml-2" style={{ "--accent": accent }}>
           <Icon size={25} strokeWidth={1.9} />
@@ -180,7 +190,7 @@ function RailAction({ action }) {
 
 function SubjectRow({ subject, path, score, counts }) {
   return (
-    <m.li variants={RISE} style={subjectStyle(subject.id)} className="open-row group flex items-center gap-4 py-4 sm:gap-5 sm:py-5">
+    <m.li variants={LIFT} style={subjectStyle(subject.id)} className="open-row group flex items-center gap-4 py-4 sm:gap-5 sm:py-5">
       <ScoreRing id={`subject:${subject.id}`} value={score} size={60} stroke={9} label="Average quiz score" />
 
       <div className="grid min-w-0 flex-1 grid-cols-1 items-center gap-x-8 gap-y-2.5 md:grid-cols-[minmax(0,1fr)_auto_10rem]">
@@ -210,8 +220,12 @@ function Dashboard() {
 
   const navigate = useNavigate();
   const study = useOutletContext();
+  const hero = useHeroScroll();
+  const reached = useReducedMotion() ? { initial: false } : ON_REACHED;
   const { user, subjects, documents, quizzes, decks, attempts, progress, pathBySubject } = study;
 
+  const startJob = useStartJob();
+  const isWriting = useIsWriting();
   const [buildingDrill, setBuildingDrill] = useState(false);
   const [startingExam, setStartingExam] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -252,9 +266,21 @@ function Dashboard() {
       setBuildingDrill(true);
       setActionError("");
 
-      const result = await generateQuiz(weakest.subject_id, null, 5, 0, null, weakest.topic);
+      const { subject_id: subjectId, topic } = weakest;
 
-      navigate(`/subjects/${weakest.subject_id}/quizzes/${result.quiz.id}`, { viewTransition: true });
+      const result = await startJob({
+        key: `practice:${subjectId}:${topic}`,
+        title: `Practice quiz: ${topic}`,
+        action: "Start",
+        work: () => generateQuiz(subjectId, null, 5, 0, null, topic),
+        link: (made) => `/subjects/${subjectId}/quizzes/${made.quiz.id}`,
+      });
+
+      if (result) {
+        navigate(`/subjects/${subjectId}/quizzes/${result.quiz.id}`, { viewTransition: true });
+      } else {
+        setBuildingDrill(false);
+      }
     } catch (err) {
       setActionError(err.message || "Could not build the drill. Try again.");
       setBuildingDrill(false);
@@ -270,14 +296,30 @@ function Dashboard() {
       setStartingExam(true);
       setActionError("");
 
-      const result = await startExam(examSubject.id, 15, 30);
+      const { id: subjectId, name } = examSubject;
 
-      navigate(`/subjects/${examSubject.id}/quizzes/${result.quiz.id}`, { viewTransition: true });
+      const result = await startJob({
+        key: `exam:${subjectId}`,
+        title: `Practice exam: ${name}`,
+        action: "Start",
+        work: () => startExam(subjectId, 15, 30),
+        link: (made) => `/subjects/${subjectId}/quizzes/${made.quiz.id}`,
+      });
+
+      if (result) {
+        navigate(`/subjects/${subjectId}/quizzes/${result.quiz.id}`, { viewTransition: true });
+      } else {
+        setStartingExam(false);
+      }
     } catch (err) {
       setActionError(err.message || "Could not generate exam.");
       setStartingExam(false);
     }
   }
+
+  // Also after leaving the page and coming back
+  const drilling = buildingDrill || isWriting(`practice:${weakest?.subject_id}:${weakest?.topic}`);
+  const examComing = startingExam || isWriting(`exam:${examSubject?.id}`);
 
   // Short things worth doing today, taken from what's unfinished
   const tasks = [];
@@ -287,7 +329,7 @@ function Dashboard() {
       key: "drill",
       accent: "#e11d48",
       icon: Target,
-      title: buildingDrill ? "Writing your questions..." : `Drill ${weakest.topic}`,
+      title: drilling ? "Writing your questions..." : `Drill ${weakest.topic}`,
       text: `Five questions on your weakest topic, now at ${Math.round(weakest.accuracy_percent)}%`,
       onClick: startDrill,
     });
@@ -300,9 +342,9 @@ function Dashboard() {
       key: "deck",
       accent: "#7c3aed",
       icon: Layers,
-      title: `Review ${plural(dueDeck.due_cards, "card")} due today`,
-      text: elsewhere > 0 ? `${dueDeck.title}, and ${elsewhere} more in other decks` : dueDeck.title,
-      onClick: () => navigate(`/subjects/${dueDeck.subject_id}/flashcards/${dueDeck.id}`, { viewTransition: true }),
+      title: `Review ${plural(study.dueCards, "card")} due today`,
+      text: elsewhere > 0 ? "From all your decks, in one go" : dueDeck.title,
+      onClick: () => navigate("/review", { viewTransition: true }),
     });
   }
 
@@ -390,7 +432,7 @@ function Dashboard() {
     { title: "AI tutor", text: "Ask anything about your lectures", icon: Bot, accent: "#0891b2", to: "/ai-assistant" },
     examSubject
       ? {
-          title: startingExam ? "Writing your exam..." : "Exam mode",
+          title: examComing ? "Writing your exam..." : "Exam mode",
           text: `15 questions in 30 minutes on ${examSubject.name}`,
           icon: GraduationCap,
           accent: "#7c3aed",
@@ -412,14 +454,17 @@ function Dashboard() {
   function renderHero() {
     return (
       <m.section
+        ref={hero.ref}
         variants={RISE}
         className="grid grid-cols-[minmax(0,1fr)_9rem] gap-x-3 sm:grid-cols-[minmax(0,1fr)_15rem] lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-x-12 lg:py-6"
       >
-        <h1 className="self-center text-balance break-words text-3xl font-extrabold leading-[1.05] sm:text-5xl lg:row-start-1 lg:self-end lg:text-6xl">
+        <m.h1 style={hero.greeting} className="origin-left self-center text-balance break-words text-3xl font-extrabold leading-[1.05] sm:text-5xl lg:row-start-1 lg:self-end lg:text-6xl">
           {greeting()}{firstName ? `, ${firstName}` : ""}
-        </h1>
+        </m.h1>
 
-        <MasteryOrb3D percent={mastery} className="w-full lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:self-center" />
+        <m.div style={hero.orbits} className="lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:self-center">
+          <MasteryOrb3D percent={mastery} className="w-full" />
+        </m.div>
 
         <div className="col-span-2 lg:col-span-1 lg:col-start-1 lg:row-start-2">
           {ready && (
@@ -461,11 +506,11 @@ function Dashboard() {
                       variant="accent"
                       icon={Zap}
                       onClick={quickPractice}
-                      loading={buildingDrill}
+                      loading={drilling}
                       disabled={startingExam}
                       className="whitespace-nowrap max-sm:px-3!"
                     >
-                      {buildingDrill ? (
+                      {drilling ? (
                         "Writing..."
                       ) : (
                         <>
@@ -510,21 +555,21 @@ function Dashboard() {
     }
 
     return (
-      <m.div key="ready" variants={STAGGER} initial="hidden" animate="show" className="space-y-12 lg:space-y-16">
-        <m.ul variants={STAGGER} aria-label="Quick actions" className="action-rail">
+      <div className="space-y-12 lg:space-y-16">
+        <m.ul {...reached} variants={STAGGER} aria-label="Quick actions" className="action-rail">
           {actions.map((action) => (
             <RailAction key={action.accent} action={action} />
           ))}
         </m.ul>
 
         {subjects.length === 0 ? (
-          <m.div variants={RISE}>
+          <m.div {...reached} variants={LIFT}>
             <FirstRun onStart={() => navigate("/subjects?new=1", { viewTransition: true })} />
           </m.div>
         ) : (
           <>
-            <m.section variants={STAGGER}>
-              <m.div variants={RISE} className="flex items-baseline justify-between gap-4">
+            <m.section {...reached} variants={STAGGER}>
+              <m.div variants={LIFT} className="flex items-baseline justify-between gap-4">
                 <h2 className="text-2xl font-bold">Your subjects</h2>
                 <Link to="/subjects" viewTransition className="-my-2.5 py-2.5 font-semibold text-brand-500 underline-offset-4 hover:underline">
                   {subjects.length > DECK_SIZE ? `See all ${subjects.length}` : "Manage"}
@@ -543,7 +588,7 @@ function Dashboard() {
               </ul>
             </m.section>
 
-            <m.section variants={RISE}>
+            <m.section {...reached} variants={LIFT}>
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <h2 className="min-w-0 truncate text-xl font-bold">
                   <Link to={`/subjects/${focusSubject.id}`} viewTransition className="underline-offset-4 hover:underline">{focusSubject.name}</Link>
@@ -565,7 +610,7 @@ function Dashboard() {
 
             <div className="grid grid-cols-1 gap-x-12 gap-y-12 lg:grid-cols-12">
               {tasks.length > 0 && (
-                <m.section variants={RISE} className="lg:col-span-5">
+                <m.section {...reached} variants={LIFT} className="lg:col-span-5">
                   <h2 className="text-xl font-bold">Quick wins for today</h2>
                   <ul className="mt-2">
                     {tasks.map((task) => (
@@ -575,7 +620,7 @@ function Dashboard() {
                 </m.section>
               )}
 
-              <m.section variants={RISE} className={tasks.length > 0 ? "lg:col-span-4" : "lg:col-span-8"}>
+              <m.section {...reached} variants={LIFT} className={tasks.length > 0 ? "lg:col-span-4" : "lg:col-span-8"}>
                 <h2 className="text-xl font-bold">Recent</h2>
                 {recentActivity.length === 0 && (
                   <p className="mt-3 text-foreground-soft">Upload a PDF or take a quiz and it will show up here.</p>
@@ -601,18 +646,29 @@ function Dashboard() {
                 </ul>
               </m.section>
 
-              <m.div variants={RISE} className={tasks.length > 0 ? "lg:col-span-3" : "lg:col-span-4"}>
+              <m.div {...reached} variants={LIFT} className={tasks.length > 0 ? "lg:col-span-3" : "lg:col-span-4"}>
                 <WeekStrip week={week} today={study.today} />
               </m.div>
             </div>
           </>
         )}
-      </m.div>
+      </div>
     );
   }
 
   return (
     <div>
+      {ready && focusSubject && (
+        <MiniHeader
+          progress={hero.progress}
+          mastery={mastery}
+          streak={study.streak}
+          next={next ? `${focusSubject.name}: ${next.nextTitle.toLowerCase()}` : `${focusSubject.name}: path complete`}
+          onContinue={continueStudying}
+          disabled={busy}
+        />
+      )}
+
       <m.main
         variants={STAGGER}
         initial="hidden"

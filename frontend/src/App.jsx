@@ -67,6 +67,8 @@ const router = createBrowserRouter([
           },
           // Focus mode: full screen, no navigation
           { path: "/subjects/:subjectId/quizzes/:quizId", lazy: page(() => import("./pages/QuizAttempt")) },
+          { path: "/review", lazy: page(() => import("./pages/DailyReview")) },
+          { path: "/saved-questions/test", lazy: page(() => import("./pages/SavedTest")) },
           { path: "/subjects/:subjectId/flashcards/:deckId", lazy: page(() => import("./pages/FlashcardStudy")) },
         ],
       },

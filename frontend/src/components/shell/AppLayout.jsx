@@ -10,7 +10,6 @@ import UserMenu from "../UserMenu";
 import Kbd from "../ui/Kbd";
 import { subjectStyle } from "../ui/helpers";
 import CommandPalette from "./CommandPalette";
-import ConfirmHost from "./ConfirmHost";
 import { NAV_ITEMS } from "./navItems";
 import "./sidebar.css";
 
@@ -289,8 +288,6 @@ function AppLayout() {
           <Outlet context={study} />
         </div>
       </div>
-
-      <ConfirmHost />
 
       <AnimatePresence>
         {searching && <CommandPalette study={study} onClose={() => setSearching(false)} />}

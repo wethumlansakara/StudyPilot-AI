@@ -8,6 +8,7 @@ Run from backend/:  pytest
 
 import asyncio
 import inspect
+import io
 import threading
 
 from datetime import datetime, timedelta, timezone
@@ -20,6 +21,7 @@ import pymupdf
 import pytest
 
 from fastapi import HTTPException
+from PIL import Image
 
 import auth
 import database
@@ -1200,3 +1202,220 @@ def test_connections_are_reused_and_returned_clean(client):
 
     assert backend_pid in pids
     assert len(pids) <= database.DB_POOL_MAX_SIZE
+
+
+# ============================================================
+# SELF-MARKED WRITTEN ANSWERS
+# ============================================================
+
+def test_marking_a_written_answer_changes_the_score(client, make_user, make_subject):
+    user = make_user("marks")
+    subject = make_subject(user, "Biology")
+
+    quiz = database.create_quiz(
+        user_id=user["id"],
+        subject_id=subject["id"],
+        document_id=None,
+        title="Seeded quiz",
+        model_used="pytest",
+        questions=[
+            {"type": "mcq", "topic": "Cells", "question": "Q1",
+             "options": ["a", "b"], "correct_answer": "a", "explanation": ""},
+            {"type": "written", "topic": "Osmosis", "question": "Q2",
+             "options": None, "correct_answer": "Water moves", "explanation": ""},
+        ],
+    )
+    mcq, written = quiz["questions"]
+
+    attempt = client.post(
+        f"/quizzes/{quiz['id']}/attempts",
+        headers=user["headers"],
+        json={"answers": [
+            {"question_id": mcq["id"], "answer": "a"},
+            {"question_id": written["id"], "answer": "Water goes across"},
+        ]},
+    ).json()["attempt"]
+
+    assert float(attempt["score_percent"]) == 100
+    assert attempt["graded_questions"] == 1
+
+    def mark(question, value, who=user):
+        return client.patch(
+            f"/quizzes/{quiz['id']}/attempts/{attempt['id']}/answers/{question['id']}",
+            headers=who["headers"],
+            json={"is_correct": value},
+        )
+
+    missed = mark(written, False)
+
+    assert missed.status_code == 200, missed.text
+    assert missed.json()["attempt"]["graded_questions"] == 2
+    assert float(missed.json()["attempt"]["score_percent"]) == 50
+
+    # It counts towards weak topics as well
+    topics = client.get("/progress", headers=user["headers"]).json()["weak_topics"]
+    assert topics[0]["topic"] == "Osmosis"
+
+    assert float(mark(written, True).json()["attempt"]["score_percent"]) == 100
+    assert mark(written, None).json()["attempt"]["graded_questions"] == 1
+
+    # Multiple choice is graded by the app, and only your own answers are yours
+    assert mark(mcq, False).status_code == 404
+    assert mark(written, True, make_user("stranger")).status_code == 404
+
+
+# ============================================================
+# ACCOUNT, MOVING DOCUMENTS, PAGE PICTURES AND CITATIONS
+# ============================================================
+
+def test_changing_name_and_password(client, make_user):
+    user = make_user("account")
+    new_password = "Another-Passw0rd"
+
+    renamed = client.patch("/auth/me", headers=user["headers"], json={"name": "  New Name "})
+
+    assert renamed.status_code == 200, renamed.text
+    assert client.get("/auth/me", headers=user["headers"]).json()["name"] == "New Name"
+    assert client.patch("/auth/me", headers=user["headers"], json={"name": " "}).status_code == 400
+
+    def change(current, new):
+        return client.post(
+            "/auth/password",
+            headers=user["headers"],
+            json={"current_password": current, "new_password": new},
+        )
+
+    def sign_in(password):
+        return client.post("/auth/login", json={"email": user["email"], "password": password}).status_code
+
+    wrong = change("Wrong-Password-1", new_password)
+
+    # This exact answer keeps the app from signing them out
+    assert wrong.status_code == 401
+    assert wrong.json()["detail"] == "Incorrect password."
+    assert change(TEST_PASSWORD, "short").status_code == 400
+    assert sign_in(TEST_PASSWORD) == 200
+
+    assert change(TEST_PASSWORD, new_password).status_code == 200
+    assert sign_in(TEST_PASSWORD) == 401
+    assert sign_in(new_password) == 200
+
+
+def test_moving_a_document_between_subjects(client, make_user, make_subject):
+    user = make_user("mover")
+    other = make_user("moverother")
+    first = make_subject(user, "First")
+    second = make_subject(user, "Second")
+    foreign = make_subject(other, "Foreign")
+    document_id = upload_pdf(client, user, first)[0]["document_id"]
+
+    def move(subject_id, headers=user["headers"]):
+        return client.patch(f"/documents/{document_id}", headers=headers, json={"subject_id": subject_id})
+
+    def current():
+        [document] = client.get("/documents", headers=user["headers"]).json()["documents"]
+        assert document["has_file"] is True
+        return document["subject_id"]
+
+    assert move(second["id"]).status_code == 200
+    assert current() == second["id"]
+
+    assert move(foreign["id"]).status_code == 404
+    assert move(foreign["id"], other["headers"]).status_code == 404
+    assert current() == second["id"]
+
+    assert move(None).status_code == 200
+    assert current() is None
+
+
+def test_page_pictures_and_highlights(client, make_user, make_subject):
+    user = make_user("pictures")
+    other = make_user("picturesother")
+    subject = make_subject(user, "Networks")
+    uploaded, pdf_bytes = upload_pdf(client, user, subject)
+    page = f"/documents/{uploaded['document_id']}/pages/2"
+
+    picture = client.get(f"{page}/image?width=300", headers=user["headers"])
+
+    assert picture.status_code == 200, picture.text
+    assert picture.headers["content-type"] == "image/webp"
+    assert abs(Image.open(io.BytesIO(picture.content)).width - 300) <= 1
+
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as pdf:
+        text = main.clean_text(pdf[1].get_text("text"))
+
+    # A stored passage can begin and end in the middle of a word
+    passage = main.create_chunks(text)[1]
+
+    def boxes(wanted, headers=user["headers"]):
+        return client.post(f"{page}/highlight", headers=headers, json={"text": wanted})
+
+    found = boxes(passage).json()["boxes"]
+
+    assert len(found) > 1
+    assert all(0 <= box["x"] and box["x"] + box["width"] <= 1 for box in found)
+    assert all(0 <= box["y"] and box["y"] + box["height"] <= 1 for box in found)
+    assert boxes("Not on this page").json() == {"boxes": []}
+
+    assert client.get(f"{page}/image", headers=other["headers"]).status_code == 404
+    assert boxes(passage, other["headers"]).status_code == 404
+    assert client.get(page.replace("/2", "/3") + "/image", headers=user["headers"]).status_code == 404
+
+
+def test_turned_pages_are_highlighted_where_they_show():
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=400, height=800)
+        page.insert_text((20, 40), "Routers")
+        page.set_rotation(90)
+
+        [box] = main.find_passage(page, "Routers")
+
+    # The top left corner is at the top right once it is turned
+    assert box["x"] > 0.8
+    assert box["y"] < 0.2
+
+
+def test_ai_is_given_numbered_sources(client, make_user, make_subject, monkeypatch):
+    user = make_user("numbered")
+    subject = make_subject(user, "Networks")
+    upload_pdf(client, user, subject)
+    sent = []
+
+    async def fake_call_openrouter(messages, *args, **kwargs):
+        sent.extend(messages)
+        return "Routers forward packets [1].", "fake-model"
+
+    monkeypatch.setattr(main, "OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(main, "call_openrouter", fake_call_openrouter)
+
+    sources = client.post(
+        "/ask",
+        headers=user["headers"],
+        json={
+            "question": "How do routers forward packets?",
+            "history": [
+                {"role": "user", "content": "What is list[0]?"},
+                {"role": "assistant", "content": "It is list[0], the first item [2][3]."},
+            ],
+        },
+    ).json()["sources"]
+
+    prompt = sent[-1]["content"]
+
+    for number, source in enumerate(sources, start=1):
+        assert f"SOURCE [{number}]\nFile: {source['filename']}\nPage: {source['page']}\n" in prompt
+
+    assert f"SOURCE [{len(sources) + 1}]" not in prompt
+    # An old number would point at another page now
+    assert sent[2]["content"] == "It is list[0], the first item ."
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (r'$\frac{1}{2} \times \sum x$', r"$\frac{1}{2} \times \sum x$"),
+    (r'$\\frac{1}{2} \\beta$', r"$\frac{1}{2} \beta$"),
+    (r'One\nTwo \"three\" \u00e9 \underline{x}', 'One\nTwo "three" \u00e9 \\underline{x}'),
+])
+def test_latex_survives_json(raw, expected):
+    cards = main.parse_flashcards('[{"question": "Q", "answer": "' + raw + '"}]')
+
+    assert cards[0]["answer"] == expected

@@ -7,7 +7,7 @@ import { createProgram, FULLSCREEN_VERTEX, runStage } from "../../lib/webgl";
 const FRAGMENT = `#version 300 es
 precision highp float;
 uniform vec2 uSize;
-uniform float uTime, uDark;
+uniform float uTime, uDark, uDrift;
 out vec4 color;
 
 float noise(vec2 p) {
@@ -42,11 +42,12 @@ float current(vec2 p, float height, float reach, float t, float seed) {
   return body * rays * (0.65 + 0.35 * sin(p.x * 1.1 - t * 0.3 + seed * 3.0));
 }
 
-vec3 aurora(vec2 p, float t) {
+// The higher curtains drift further as you scroll, so they spread apart
+vec3 aurora(vec2 p, float t, float drift) {
   vec3 c = mix(vec3(0.014, 0.025, 0.064), vec3(0.026, 0.044, 0.108), p.y);
-  c += vec3(0.094, 0.07, 0.25) * current(p, 0.58, 0.4, t, 0.4);
-  c += vec3(0.014, 0.092, 0.3) * current(p, 0.26, 0.32, t * 1.15, 2.7);
-  c += vec3(0.115, 0.07, 0.016) * current(p, 0.02, 0.2, t * 0.9, 5.1);
+  c += vec3(0.094, 0.07, 0.25) * current(p, 0.58 + drift * 1.2, 0.4, t, 0.4);
+  c += vec3(0.014, 0.092, 0.3) * current(p, 0.26 + drift, 0.32, t * 1.15, 2.7);
+  c += vec3(0.115, 0.07, 0.016) * current(p, 0.02 + drift * 0.8, 0.2, t * 0.9, 5.1);
   return c;
 }
 
@@ -54,7 +55,7 @@ void main() {
   vec2 uv = gl_FragCoord.xy / uSize;
   // A phone sees a slice of the same waves, not all of them squeezed in
   vec2 p = vec2(uv.x * max(uSize.x / uSize.y, 0.8), uv.y);
-  vec3 c = uDark > 0.5 ? aurora(p, uTime) : silk(p, uTime);
+  vec3 c = uDark > 0.5 ? aurora(p, uTime, uDrift) : silk(p - vec2(0.0, uDrift), uTime);
   // Grain finer than a shade, so the gradients never show steps
   color = vec4(c + (noise(gl_FragCoord.xy) - 0.5) / 160.0, 1.0);
 }`;
@@ -64,6 +65,10 @@ void main() {
 const SLOW_FRAME = 0.05;
 const PATIENCE = 45;
 const REST = 20;
+
+// Scrolling carries the light along, far slower than the page and only so far
+const DRIFT = 0.26;
+const driftAt = (scroll) => DRIFT * (1 - Math.exp(-scroll / (window.innerHeight * 1.4)));
 
 // Returns a function that stops it, or null without WebGL2. `still` draws one
 // frame. The browser itself stops the loop while the tab is hidden.
@@ -77,6 +82,7 @@ export function createAmbientScene(canvas, { dark, still }) {
 
   const { handle, uniforms } = program;
   let last = 0;
+  let drift = still ? 0 : driftAt(window.scrollY);
   let slow = 0;
   let restUntil = 0;
 
@@ -95,15 +101,25 @@ export function createAmbientScene(canvas, { dark, still }) {
 
     last = time;
 
+    // Follows softly, so a flick of the wheel or a new page never jolts it
+    if (!still) {
+      drift += (driftAt(window.scrollY) - drift) * (1 - Math.exp(-Math.min(gap, 0.1) * 5));
+    }
+
     gl.useProgram(handle);
     gl.uniform2f(uniforms.uSize, canvas.width, canvas.height);
     // Starts somewhere in the middle, where the folds are already formed
     gl.uniform1f(uniforms.uTime, time + 40);
     gl.uniform1f(uniforms.uDark, dark ? 1 : 0);
+    gl.uniform1f(uniforms.uDrift, drift);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  const stop = runStage(canvas, gl, { draw, still, maxDpr: 0.5, isPaused: () => performance.now() / 1000 < restUntil });
+  // It also holds still during an exam (useExamFocus)
+  const isPaused = () =>
+    performance.now() / 1000 < restUntil || document.documentElement.hasAttribute("data-calm");
+
+  const stop = runStage(canvas, gl, { draw, still, maxDpr: 0.5, isPaused });
 
   return () => {
     stop();

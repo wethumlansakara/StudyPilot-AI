@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { m, useIsPresent, useReducedMotion } from "framer-motion";
-import { ChevronLeft, ChevronRight, ExternalLink, Quote, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, ExternalLink, Quote, X, ZoomIn, ZoomOut } from "lucide-react";
 
-import { getDocumentFileUrl, getDocumentPage } from "../api/api";
+import { getDocumentFileUrl, getDocumentPage, locatePassage } from "../api/api";
+import { pageImage } from "../lib/pageImages";
 import Alert from "./ui/Alert";
 import IconButton from "./ui/IconButton";
 import PdfIcon from "./ui/PdfIcon";
@@ -34,15 +35,137 @@ function splitAroundSnippet(text, snippet) {
   return null;
 }
 
+// Sharp when zoomed in, on any screen
+const PAGE_WIDTH = 1600;
+
+// A page of the original, with the cited passage marked on it. `text` is what
+// it says, for screen readers.
+function PagePicture({ documentId, filename, page, totalPages, snippet, text, zoomed, onMissed }) {
+  const [src, setSrc] = useState(null);
+  const [boxes, setBoxes] = useState([]);
+  const [error, setError] = useState("");
+  const [reloads, setReloads] = useState(0);
+  const markRef = useRef(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    pageImage(documentId, page, PAGE_WIDTH).then(
+      (url) => {
+        if (cancelled) return;
+
+        setSrc(url);
+
+        // So turning the page is instant
+        if (page < totalPages) {
+          pageImage(documentId, page + 1, PAGE_WIDTH).catch(() => {});
+        }
+      },
+      (err) => !cancelled && setError(err.message)
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [documentId, page, totalPages, reloads]);
+
+  useEffect(() => {
+    if (!snippet) {
+      return undefined;
+    }
+
+    let cancelled = false;
+
+    locatePassage(documentId, page, snippet)
+      .catch(() => [])
+      .then((found) => {
+        if (!cancelled) {
+          setBoxes(found);
+          onMissed(found.length === 0);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [documentId, page, snippet, onMissed]);
+
+  // Once both are there, go to the passage
+  useEffect(() => {
+    if (src && boxes.length > 0) {
+      markRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [src, boxes]);
+
+  if (error) {
+    return (
+      <Alert
+        onRetry={() => {
+          setError("");
+          setReloads((count) => count + 1);
+        }}
+      >
+        {error}
+      </Alert>
+    );
+  }
+
+  return (
+    <div
+      tabIndex={0}
+      aria-label={`Page ${page} of ${filename}`}
+      className="h-full overflow-auto overscroll-contain rounded-xl border border-border bg-surface outline-none focus-visible:ring-4 focus-visible:ring-brand-400/40"
+    >
+      <p className="sr-only">{text}</p>
+
+      {src ? (
+        <div className={`relative ${zoomed ? "w-[180%]" : ""}`}>
+          <img src={src} alt="" className="block w-full bg-white dark:brightness-90" />
+          {boxes.map((box, index) => (
+            <span
+              key={index}
+              ref={index === 0 ? markRef : undefined}
+              aria-hidden="true"
+              className="absolute rounded-sm bg-marker/65 mix-blend-multiply"
+              style={{
+                left: `${box.x * 100}%`,
+                top: `${box.y * 100}%`,
+                width: `${box.width * 100}%`,
+                height: `${box.height * 100}%`,
+              }}
+            />
+          ))}
+        </div>
+      ) : (
+        <PageBones />
+      )}
+    </div>
+  );
+}
+
+function PageBones() {
+  return (
+    <div className="p-6 sm:p-10" aria-busy="true">
+      <Bone className="h-8 w-3/5" />
+      {["w-full", "w-11/12", "w-full", "w-4/5", "w-full", "w-2/3"].map((width, index) => (
+        <Bone key={index} className={`mt-5 h-4 ${width}`} />
+      ))}
+    </div>
+  );
+}
+
 // Everything that belongs to one citation. Rendered with
 // key={`${document_id}:${page}`} so each citation starts fresh,
 // while the sliding panel around it stays put.
 function CitationBody({ citation, onClose, iconRef, iconHidden }) {
   const documentId = citation.document_id;
 
-  const [mode, setMode] = useState("loading"); // loading | pdf | text | error
-  const [pdfUrl, setPdfUrl] = useState(null);
+  // "pdf" with a stored original, or "text" for older uploads without one
+  const [mode, setMode] = useState("loading");
   const [fileError, setFileError] = useState("");
+  const [zoomed, setZoomed] = useState(false);
+  // The passage couldn't be marked on the page itself
+  const [missed, setMissed] = useState(false);
 
   const [page, setPage] = useState(citation.page);
   const [pageInput, setPageInput] = useState(String(citation.page));
@@ -54,54 +177,13 @@ function CitationBody({ citation, onClose, iconRef, iconHidden }) {
 
   const highlightRef = useRef(null);
 
-  // Load the original PDF once; older uploads have none (404), so
-  // fall back to the extracted page text.
-  useEffect(() => {
-    let cancelled = false;
-    let objectUrl = null;
-
-    async function loadFile() {
-      try {
-        objectUrl = await getDocumentFileUrl(documentId);
-
-        if (cancelled) {
-          URL.revokeObjectURL(objectUrl);
-          return;
-        }
-
-        setPdfUrl(objectUrl);
-        setMode("pdf");
-      } catch (err) {
-        if (cancelled) {
-          return;
-        }
-
-        if (err.status === 404) {
-          setMode("text");
-        } else {
-          setFileError(err.message || "Could not load the PDF.");
-          setMode("error");
-        }
-      }
-    }
-
-    loadFile();
-
-    return () => {
-      cancelled = true;
-
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-      }
-    };
-  }, [documentId]);
-
-  // Page text: the content in text mode, and the page count in both
+  // What the page says, how many there are and whether the original is kept
   useEffect(() => {
     let cancelled = false;
 
     async function loadPage() {
       setPageLoading(true);
+      setPageText("");
 
       try {
         const data = await getDocumentPage(documentId, page);
@@ -112,10 +194,10 @@ function CitationBody({ citation, onClose, iconRef, iconHidden }) {
 
         setPageText(data.text);
         setTotalPages(data.total_pages);
+        setMode(data.has_file ? "pdf" : "text");
         setPageError("");
       } catch (err) {
         if (!cancelled) {
-          setPageText("");
           setPageError(err.message || "Could not load this page.");
         }
       } finally {
@@ -131,6 +213,27 @@ function CitationBody({ citation, onClose, iconRef, iconHidden }) {
       cancelled = true;
     };
   }, [documentId, page]);
+
+  // The whole PDF is only fetched for this. The tab has to open right at the
+  // click, or the browser blocks it.
+  async function openOriginal() {
+    const tab = window.open("", "_blank");
+
+    setFileError("");
+
+    try {
+      const url = await getDocumentFileUrl(documentId);
+
+      if (tab) {
+        tab.location = `${url}#page=${page}`;
+      }
+
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (err) {
+      tab?.close();
+      setFileError(err.message || "Could not load the PDF.");
+    }
+  }
 
   const onCitedPage = page === citation.page;
 
@@ -191,21 +294,15 @@ function CitationBody({ citation, onClose, iconRef, iconHidden }) {
           <div className="min-w-0 flex-1 pl-2">
             <p className="truncate font-display text-lg font-bold leading-tight">{citation.filename}</p>
             <p className="text-sm text-muted-foreground">
-              {mode === "pdf" ? "Original PDF" : mode === "text" ? "Text from the page" : "Opening..."}
+              {mode === "pdf" ? "Original PDF" : mode === "text" ? "Text from the page" : pageError ? "Couldn't be opened" : "Opening..."}
             </p>
           </div>
 
-          {pdfUrl && (
-            <a
-              href={`${pdfUrl}#page=${page}`}
-              target="_blank"
-              rel="noreferrer"
-              aria-label="Open in a new tab"
-              title="Open in a new tab"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/7 hover:text-foreground"
-            >
-              <ExternalLink size={18} />
-            </a>
+          {mode === "pdf" && (
+            <>
+              <IconButton icon={zoomed ? ZoomOut : ZoomIn} label={zoomed ? "Fit to width" : "Zoom in"} onClick={() => setZoomed(!zoomed)} />
+              <IconButton icon={ExternalLink} label="Open in a new tab" onClick={openOriginal} />
+            </>
           )}
           <IconButton icon={X} size={20} label="Close (Esc)" onClick={onClose} />
         </div>
@@ -254,12 +351,12 @@ function CitationBody({ citation, onClose, iconRef, iconHidden }) {
         </div>
       </div>
 
-      {/* Cited passage (the PDF viewer can't highlight it itself) */}
-      {mode === "pdf" && onCitedPage && citation.snippet && (
+      {/* Cited passage, when it couldn't be marked on the page */}
+      {mode === "pdf" && onCitedPage && missed && (
         <m.div
           initial={{ opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ ...PANEL_SPRING, delay: 0.2 }}
+          transition={PANEL_SPRING}
           className="mx-3 mt-3 flex gap-3 rounded-xl border-2 border-marker bg-surface p-3.5 shadow-[0_0_0_4px_rgb(255_221_74/0.25)]"
         >
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-marker text-ink">
@@ -275,30 +372,29 @@ function CitationBody({ citation, onClose, iconRef, iconHidden }) {
       )}
 
       {/* Body */}
-      <div className="min-h-0 flex-1 p-3">
-        {mode === "loading" && (
-          <div className="flex h-full flex-col gap-3" aria-busy="true">
-            <span className="flex flex-1 flex-col rounded-xl border border-border bg-surface p-6 sm:p-10">
-              <Bone className="h-8 w-3/5" />
-              {["w-full", "w-11/12", "w-full", "w-4/5", "w-full", "w-2/3"].map((width, index) => (
-                <Bone key={index} className={`mt-5 h-4 ${width}`} />
-              ))}
-            </span>
-          </div>
-        )}
+      <div className="flex min-h-0 flex-1 flex-col p-3 [&>:last-child]:min-h-0 [&>:last-child]:flex-1">
+        {fileError && <Alert onDismiss={() => setFileError("")} className="mb-3">{fileError}</Alert>}
 
-        {mode === "error" && (
-          <Alert>{fileError}</Alert>
-        )}
+        {mode === "loading" &&
+          (pageError ? (
+            <Alert>{pageError}</Alert>
+          ) : (
+            <div className="h-full rounded-xl border border-border bg-surface">
+              <PageBones />
+            </div>
+          ))}
 
-        {mode === "pdf" && pdfUrl && (
-          <iframe
-            // Remount on page change: browsers ignore a #page change
-            // on an already-loaded PDF.
+        {mode === "pdf" && (
+          <PagePicture
             key={page}
-            src={`${pdfUrl}#page=${page}&navpanes=0&view=FitH`}
-            title={`${citation.filename} - page ${page}`}
-            className="h-full w-full rounded-xl border border-border bg-white"
+            documentId={documentId}
+            filename={citation.filename}
+            page={page}
+            totalPages={totalPages}
+            snippet={onCitedPage ? citation.snippet : null}
+            text={pageText}
+            zoomed={zoomed}
+            onMissed={setMissed}
           />
         )}
 

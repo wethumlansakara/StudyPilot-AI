@@ -60,6 +60,25 @@ async function authFetch(url, options) {
 }
 
 
+// A JSON request to a protected endpoint: the reply, or an Error with the
+// backend's own message
+async function sendJson(method, path, body, problem) {
+  const response = await authFetch(`${API_BASE_URL}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    body: JSON.stringify(body),
+  });
+
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(typeof data.detail === "string" ? data.detail : problem);
+  }
+
+  return data;
+}
+
+
 // ============================================================
 // HEALTH CHECK
 // ============================================================
@@ -641,6 +660,41 @@ export async function getDocumentFileUrl(
 }
 
 
+// A picture of one page, as a blob. Only for PDFs with a stored file.
+export async function getPageImage(documentId, pageNumber, width) {
+  const response = await authFetch(
+    `${API_BASE_URL}/documents/${documentId}/pages/${pageNumber}/image?width=${width}`,
+    { headers: getAuthHeaders() }
+  );
+
+  if (!response.ok) {
+    throw new Error("Could not load this page.");
+  }
+
+  return response.blob();
+}
+
+
+// Where a passage is on that picture: boxes of { x, y, width, height } as
+// fractions of it. Empty if it can't be found.
+export async function locatePassage(documentId, pageNumber, text) {
+  const { boxes } = await sendJson(
+    "POST",
+    `/documents/${documentId}/pages/${pageNumber}/highlight`,
+    { text },
+    "Could not find the passage."
+  );
+
+  return boxes;
+}
+
+
+// Put a PDF in another subject, or in none with null
+export function moveDocument(documentId, subjectId) {
+  return sendJson("PATCH", `/documents/${documentId}`, { subject_id: subjectId }, "Could not move this PDF.");
+}
+
+
 // Extracted text of one document page (works for every upload)
 export async function getDocumentPage(
   documentId,
@@ -994,6 +1048,17 @@ export async function submitQuizAttempt(
 }
 
 
+// Say whether a written answer was right. The reply has the new score.
+export function markWrittenAnswer(quizId, attemptId, questionId, isCorrect) {
+  return sendJson(
+    "PATCH",
+    `/quizzes/${quizId}/attempts/${attemptId}/answers/${questionId}`,
+    { is_correct: isCorrect },
+    "Could not save your mark."
+  );
+}
+
+
 // List past attempts for one quiz
 export async function getQuizAttempts(
   quizId
@@ -1325,6 +1390,21 @@ export async function getProgress() {
 // ============================================================
 // DELETE MY ACCOUNT
 // ============================================================
+
+export function updateMyName(name) {
+  return sendJson("PATCH", "/auth/me", { name }, "Could not change your name.");
+}
+
+
+export function changeMyPassword(currentPassword, newPassword) {
+  return sendJson(
+    "POST",
+    "/auth/password",
+    { current_password: currentPassword, new_password: newPassword },
+    "Could not change your password."
+  );
+}
+
 
 export async function deleteMyAccount(
   password

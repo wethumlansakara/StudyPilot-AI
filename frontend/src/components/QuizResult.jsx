@@ -135,7 +135,7 @@ function QuizResult({ result, reviewed, note, isExam, previousBest, practising, 
             sublabel={
               result.graded_questions > 0
                 ? `${result.correct_count}/${result.graded_questions} correct`
-                : "no auto-graded questions"
+                : "not marked yet"
             }
           />
         </m.div>
@@ -159,7 +159,7 @@ function QuizResult({ result, reviewed, note, isExam, previousBest, practising, 
         items={[
           { label: "Correct", value: result.correct_count, tone: TONE_TEXT.great },
           { label: "Incorrect", value: result.graded_questions - result.correct_count, tone: TONE_TEXT.low },
-          { label: "To self-check", value: result.total_questions - result.graded_questions },
+          { label: "To mark yourself", value: result.total_questions - result.graded_questions },
         ]}
       />
 

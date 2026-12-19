@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useBlocker, useNavigate, useParams } from "react-router-dom";
 import { AnimatePresence, m } from "framer-motion";
 import {
   ArrowLeft,
@@ -7,6 +7,7 @@ import {
   Check,
   Clock,
   Flag,
+  LogOut,
   PenLine,
   Play,
   Send,
@@ -19,12 +20,14 @@ import {
   getQuiz,
   getQuizAttempts,
   getSavedQuestions,
+  markWrittenAnswer,
   saveQuestion,
   startTimedExam,
   submitQuizAttempt,
 } from "../api/api";
 import { cachedItem, refreshStudyData } from "../api/queries";
 import Alert from "../components/ui/Alert";
+import MathText from "../components/ui/MathText";
 import Segmented from "../components/ui/Segmented";
 import PageBody from "../components/PageBody";
 import FocusHeader from "../components/shell/FocusHeader";
@@ -37,8 +40,13 @@ import TactileButton from "../components/ui/TactileButton";
 import { Loading, QuizSkeleton } from "../components/ui/Skeletons";
 import Kbd from "../components/ui/Kbd";
 import { isTypingTarget, plural, TONE_TEXT } from "../components/ui/helpers";
+import { confirmAction } from "../lib/confirm";
+import { buzz } from "../lib/haptics";
 import { answersSafeMessage } from "../lib/network";
 import { clearQuizDraft, loadQuizDraft, saveQuizDraft } from "../lib/quizDraft";
+import { PASS_SCORE } from "../lib/studyPath";
+import { useExamFocus } from "../lib/useExamFocus";
+import { useStartJob } from "../lib/jobs";
 
 const LETTERS = ["A", "B", "C", "D", "E", "F"];
 
@@ -85,7 +93,7 @@ function unfinishedText(unanswered, flagged) {
 const STATUS = {
   correct: { label: "Correct", icon: Check, badge: "bg-emerald-700 text-white", text: TONE_TEXT.great },
   incorrect: { label: "Incorrect", icon: X, badge: "bg-rose-600 text-white", text: TONE_TEXT.low },
-  written: { label: "Check it yourself", icon: PenLine, badge: "bg-primary text-white", text: "text-brand-500" },
+  written: { label: "Mark it yourself", icon: PenLine, badge: "bg-primary text-white", text: "text-brand-500" },
 };
 
 function statusOf(breakdown) {
@@ -121,9 +129,40 @@ function OptionCard({ letter, text, selected, onSelect }) {
       </span>
 
       <span className="min-w-0 break-words text-lg leading-snug text-foreground">
-        {text}
+        <MathText>{text}</MathText>
       </span>
     </m.button>
+  );
+}
+
+// A written answer next to the model one, and the student's own verdict on it
+function SelfMark({ value, answered, busy, onMark }) {
+  return (
+    <div role="group" aria-label="Mark your answer" className="mt-4 flex flex-wrap items-center gap-2.5">
+      <p className="mr-1 text-[15px] font-semibold">
+        {value === null ? "How did you do?" : "Your mark counts in your score."}
+      </p>
+      <TactileButton
+        size="sm"
+        variant={value === true ? "success" : "secondary"}
+        icon={Check}
+        aria-pressed={value === true}
+        disabled={busy || !answered}
+        onClick={() => onMark(value === true ? null : true)}
+      >
+        I got it
+      </TactileButton>
+      <TactileButton
+        size="sm"
+        variant={value === false ? "danger" : "secondary"}
+        icon={X}
+        aria-pressed={value === false}
+        disabled={busy}
+        onClick={() => onMark(value === false ? null : false)}
+      >
+        I missed it
+      </TactileButton>
+    </div>
   );
 }
 
@@ -158,6 +197,11 @@ function QuizSession() {
   const [previousBest, setPreviousBest] = useState(null);
   const [practising, setPractising] = useState(null);
   const [practiseError, setPractiseError] = useState("");
+  const startJob = useStartJob();
+
+  // The written question whose mark is being saved
+  const [markingId, setMarkingId] = useState(null);
+  const [markError, setMarkError] = useState("");
 
   // question text -> saved question id, so bookmarks made in an
   // earlier attempt show as already saved.
@@ -259,6 +303,29 @@ function QuizSession() {
     }
   }, [quiz, result, answers, current, flagged]);
 
+  const examRunning = deadline !== null && !timeUp && !result;
+
+  useExamFocus(examRunning);
+
+  // The way out is one tap from the timer, so ask. An expired session still
+  // gets to the login page.
+  const blocker = useBlocker(({ nextLocation }) => examRunning && nextLocation.pathname !== "/login");
+
+  useEffect(() => {
+    if (blocker.state !== "blocked") {
+      return;
+    }
+
+    confirmAction({
+      title: "Leave the exam?",
+      text: "The clock keeps running while you're away. Your answers are kept, and you can come back until time runs out.",
+      action: "Leave",
+      cancel: "Keep going",
+      variant: "warning",
+      icon: LogOut,
+    }).then((leave) => (leave ? blocker.proceed() : blocker.reset()));
+  }, [blocker]);
+
   const isTimed = Boolean(quiz?.time_limit_minutes);
   const waitingToStart = isTimed && deadline === null && !result;
   const questions = (!waitingToStart && quiz?.questions) || [];
@@ -273,6 +340,11 @@ function QuizSession() {
       ...existing,
       [questionId]: value,
     }));
+  }
+
+  function chooseOption(questionId, option) {
+    buzz("tick");
+    setAnswer(questionId, option);
   }
 
   function toggleFlag(questionId) {
@@ -343,6 +415,7 @@ function QuizSession() {
       clearQuizDraft(quiz.id);
       setRestored(false);
       setResult(data.attempt);
+      buzz(Number(data.attempt.score_percent) >= PASS_SCORE ? "done" : "good");
       setDeadline(null);
       refreshStudyData();
       setConfirmingSubmit(false);
@@ -361,12 +434,46 @@ function QuizSession() {
       setPractising(topic);
       setPractiseError("");
 
-      const data = await generateQuiz(subjectId, null, 5, 0, null, topic);
+      const data = await startJob({
+        key: `practice:${subjectId}:${topic}`,
+        title: `Practice quiz: ${topic}`,
+        action: "Start",
+        work: () => generateQuiz(subjectId, null, 5, 0, null, topic),
+        link: (made) => `/subjects/${subjectId}/quizzes/${made.quiz.id}`,
+      });
 
-      navigate(`/subjects/${subjectId}/quizzes/${data.quiz.id}`, { viewTransition: true });
+      if (data) {
+        navigate(`/subjects/${subjectId}/quizzes/${data.quiz.id}`, { viewTransition: true });
+      } else {
+        setPractising(null);
+      }
     } catch (err) {
       setPractiseError(err.message || "Could not create a practice quiz for this topic.");
       setPractising(null);
+    }
+  }
+
+  // The student's own verdict on a written answer, which counts in the score
+  async function handleMark(questionId, isCorrect) {
+    try {
+      setMarkingId(questionId);
+      setMarkError("");
+
+      const data = await markWrittenAnswer(quizId, result.id, questionId, isCorrect);
+
+      buzz("tick");
+      setResult((existing) => ({
+        ...existing,
+        ...data.attempt,
+        breakdown: existing.breakdown.map((item) =>
+          item.question_id === questionId ? { ...item, is_correct: isCorrect } : item
+        ),
+      }));
+      refreshStudyData();
+    } catch (err) {
+      setMarkError(err.message || "Could not save your mark.");
+    } finally {
+      setMarkingId(null);
     }
   }
 
@@ -480,7 +587,7 @@ function QuizSession() {
 
       if (index >= 0 && index < (question.options?.length || 0)) {
         event.preventDefault();
-        setAnswer(question.id, question.options[index]);
+        chooseOption(question.id, question.options[index]);
       }
     }
 
@@ -498,10 +605,14 @@ function QuizSession() {
         .filter((entry) => entry.breakdown)
         .map((entry) => ({ ...entry, status: statusOf(entry.breakdown) }))
     : [];
+  // A written one stays under Written after it's marked, so it never vanishes
+  // from under the buttons
+  const inFilter = (entry, filter) =>
+    filter === "all" || entry.status === filter || (filter === "written" && entry.item.type !== "mcq");
   const reviewFilters = [
     { value: "all", label: "All", count: reviewed.length },
     ...Object.entries({ incorrect: "Incorrect", correct: "Correct", written: "Written" })
-      .map(([value, label]) => ({ value, label, count: reviewed.filter((entry) => entry.status === value).length }))
+      .map(([value, label]) => ({ value, label, count: reviewed.filter((entry) => inFilter(entry, value)).length }))
       .filter((option) => option.count > 0),
   ];
 
@@ -700,7 +811,7 @@ function QuizSession() {
                     </div>
 
                     <h2 className="break-words text-2xl font-bold leading-snug sm:text-[1.75rem]">
-                      {question.question}
+                      <MathText>{question.question}</MathText>
                     </h2>
 
                     {question.type === "mcq" ? (
@@ -711,7 +822,7 @@ function QuizSession() {
                             letter={LETTERS[index] || index + 1}
                             text={option}
                             selected={answers[question.id] === option}
-                            onSelect={() => setAnswer(question.id, option)}
+                            onSelect={() => chooseOption(question.id, option)}
                           />
                         ))}
                       </div>
@@ -726,7 +837,7 @@ function QuizSession() {
                           className="w-full resize-y rounded-2xl border-2 border-border bg-surface px-5 py-4 text-lg leading-8 text-foreground outline-none transition placeholder:text-muted-foreground focus:border-brand-400 focus:ring-4 focus:ring-brand-400/25"
                         />
                         <p className="mt-2 text-sm text-muted-foreground">
-                          Written answers aren't graded for you. You'll compare yours with a model answer.
+                          You'll compare yours with a model answer and mark it yourself.
                         </p>
                       </div>
                     )}
@@ -850,6 +961,8 @@ function QuizSession() {
                   <Alert className="mt-5">{saveError}</Alert>
                 )}
 
+                {markError && <Alert className="mt-5">{markError}</Alert>}
+
                 <div className="mt-12 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
                   <div>
                     <h2 className="text-2xl font-bold sm:text-3xl">Review</h2>
@@ -870,7 +983,7 @@ function QuizSession() {
                   variants={{ visible: { transition: { staggerChildren: 0.05 } } }}
                   className="open-list mt-6"
                 >
-                  {reviewed.filter((entry) => reviewFilter === "all" || entry.status === reviewFilter).map(({ item, number, breakdown, status }) => {
+                  {reviewed.filter((entry) => inFilter(entry, reviewFilter)).map(({ item, number, breakdown, status }) => {
                     const { label: statusLabel, icon: StatusIcon, badge, text: statusText } = STATUS[status];
                     const yourAnswer = (breakdown.your_answer ?? answers[item.id] ?? "").trim();
 
@@ -904,7 +1017,7 @@ function QuizSession() {
                         </div>
 
                         <p className="mt-4 break-words font-display text-xl font-bold leading-snug text-foreground">
-                          {item.question}
+                          <MathText>{item.question}</MathText>
                         </p>
 
                         {item.type === "mcq" ? (
@@ -927,7 +1040,7 @@ function QuizSession() {
                                   <span className="w-5 font-display font-bold">
                                     {LETTERS[optionIndex]}
                                   </span>
-                                  <span className="min-w-0 flex-1 break-words">{option}</span>
+                                  <span className="min-w-0 flex-1 break-words"><MathText>{option}</MathText></span>
                                   {isCorrectOption && (
                                     <span className={`flex shrink-0 items-center gap-1.5 text-sm font-semibold ${TONE_TEXT.great}`}>
                                       <Check size={16} strokeWidth={3} />
@@ -961,6 +1074,15 @@ function QuizSession() {
                               <MarkdownContent content={breakdown.correct_answer} className="mt-1.5" />
                             </div>
                           </div>
+                        )}
+
+                        {item.type !== "mcq" && (
+                          <SelfMark
+                            value={breakdown.is_correct}
+                            answered={Boolean(yourAnswer)}
+                            busy={markingId !== null}
+                            onMark={(isCorrect) => handleMark(item.id, isCorrect)}
+                          />
                         )}
 
                         {breakdown.explanation && (

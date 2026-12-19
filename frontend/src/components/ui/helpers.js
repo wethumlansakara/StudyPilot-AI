@@ -87,8 +87,8 @@ export function formatUpcoming(value) {
   return days < 14 ? `in ${days} days` : `on ${formatDate(value, true)}`;
 }
 
-// True when a keystroke is going into a text field, so global
-// keyboard shortcuts must not hijack it.
+// True when a keystroke is going into a text field or an open dialog, so
+// the page's keyboard shortcuts must not hijack it.
 export function isTypingTarget(target) {
   const tag = target?.tagName;
 
@@ -96,6 +96,7 @@ export function isTypingTarget(target) {
     tag === "INPUT" ||
     tag === "TEXTAREA" ||
     tag === "SELECT" ||
-    Boolean(target?.isContentEditable)
+    Boolean(target?.isContentEditable) ||
+    Boolean(target?.closest?.('[aria-modal="true"]'))
   );
 }

@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { BookOpen, CornerDownLeft, FileText, GraduationCap, Layers, Plus, Search, Target } from "lucide-react";
+import { BookOpen, CalendarClock, CornerDownLeft, FileText, GraduationCap, Layers, Plus, Search, Target } from "lucide-react";
 
 import Dialog from "../ui/Dialog";
 import { NAV_ITEMS } from "./navItems";
 
 const MAX_PER_GROUP = 5;
 
-function buildItems({ subjects, documents, quizzes, decks }) {
+function buildItems({ subjects, documents, quizzes, decks, dueCards }) {
   const subjectName = Object.fromEntries(subjects.map((subject) => [subject.id, subject.name]));
 
   return [
@@ -23,6 +23,9 @@ function buildItems({ subjects, documents, quizzes, decks }) {
     ...decks.map((deck) => ({
       group: "Flashcards", icon: Layers, label: deck.title, hint: subjectName[deck.subject_id], to: `/subjects/${deck.subject_id}/flashcards/${deck.id}`,
     })),
+    ...(dueCards > 0
+      ? [{ group: "Go to", icon: CalendarClock, label: "Daily review", hint: `${dueCards} due`, to: "/review" }]
+      : []),
     ...NAV_ITEMS.map((item) => ({ group: "Go to", icon: item.icon, label: item.label, to: item.path })),
     { group: "Go to", icon: Plus, label: "New subject", to: "/subjects?new=1" },
   ];
@@ -34,10 +37,10 @@ function CommandPalette({ study, onClose }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
 
-  const { subjects, documents, quizzes, decks } = study;
+  const { subjects, documents, quizzes, decks, dueCards } = study;
   const items = useMemo(
-    () => buildItems({ subjects, documents, quizzes, decks }),
-    [subjects, documents, quizzes, decks]
+    () => buildItems({ subjects, documents, quizzes, decks, dueCards }),
+    [subjects, documents, quizzes, decks, dueCards]
   );
 
   const results = useMemo(() => {

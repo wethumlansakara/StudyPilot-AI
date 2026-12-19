@@ -1,27 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, m } from "framer-motion";
-import { CheckCircle2, FileText, UploadCloud, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, FileText, LoaderCircle, RotateCcw, UploadCloud, X } from "lucide-react";
 
+import { plural } from "./helpers";
+import IconButton from "./IconButton";
 import TactileButton from "./TactileButton";
 
 // What the backend does with an upload, in order. The request has no
 // progress events, so these advance on a timer and hold on the last.
 const STAGES = [
-  "Uploading PDF...",
-  "Extracting text from every page...",
-  "Creating embeddings for AI search...",
+  "Uploading...",
+  "Reading every page...",
+  "Getting it ready for the AI tutor...",
 ];
 
 // Same as MAX_UPLOAD_MB on the backend, which has the final say. Checked
 // here too so nobody waits for an upload that will be refused.
 const MAX_UPLOAD_MB = Number(import.meta.env.VITE_MAX_UPLOAD_MB) || 20;
-
-function isPdf(file) {
-  return (
-    file.type === "application/pdf" ||
-    file.name.toLowerCase().endsWith(".pdf")
-  );
-}
 
 function formatSize(bytes) {
   return bytes < 1024 * 1024
@@ -29,94 +24,169 @@ function formatSize(bytes) {
     : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-// Tactile drop target for lecture PDFs: drag a file in or click to
-// browse, then upload with live progress feedback.
-//
-// onUpload(file) must resolve to true on success (the zone then
-// clears and shows a confirmation) or false on failure (the file
-// stays selected so the user can retry). Extra controls, such as a
-// subject picker, go in `children`. `compact` lays it out as a low strip.
-function PdfDropzone({ onUpload, disabled = false, compact = false, children, idleHint = "Text is extracted and indexed so the AI can cite it." }) {
-  const inputRef = useRef(null);
+// Why a file can't be uploaded at all, or null
+function refusal(file) {
+  if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+    return "This isn't a PDF.";
+  }
 
-  const [file, setFile] = useState(null);
-  const [dragging, setDragging] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  return file.size > MAX_UPLOAD_MB * 1024 * 1024 ? `Too big: the most is ${MAX_UPLOAD_MB} MB.` : null;
+}
+
+let nextId = 0;
+
+const ICONS = {
+  waiting: <FileText size={19} />,
+  uploading: <LoaderCircle size={19} className="animate-spin" />,
+  done: <CheckCircle2 size={19} />,
+  failed: <AlertCircle size={19} />,
+};
+
+const ICON_TONES = {
+  waiting: "bg-foreground/7 text-foreground-soft",
+  uploading: "bg-brand-500/12 text-brand-500",
+  done: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+  failed: "bg-rose-500/15 text-rose-700 dark:text-rose-400",
+};
+
+// The step the backend is probably at
+function Stage() {
   const [stage, setStage] = useState(0);
-  const [localError, setLocalError] = useState("");
-  const [uploadedName, setUploadedName] = useState("");
-
-  const inactive = disabled || uploading;
 
   useEffect(() => {
-    if (!uploading) {
-      return undefined;
-    }
-
-    const timer = setInterval(() => {
-      setStage((current) => Math.min(current + 1, STAGES.length - 1));
-    }, 2600);
+    const timer = setInterval(() => setStage((current) => Math.min(current + 1, STAGES.length - 1)), 2600);
 
     return () => clearInterval(timer);
-  }, [uploading]);
+  }, []);
 
+  return STAGES[stage];
+}
+
+function FileRow({ item, busy, onRemove, onRetry }) {
+  const { file, status, error, refused } = item;
+
+  return (
+    <m.li
+      layout="position"
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, x: -40, transition: { duration: 0.18 } }}
+      transition={{ type: "spring", stiffness: 320, damping: 30 }}
+      className="relative flex items-center gap-3 overflow-hidden py-3"
+    >
+      <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors ${ICON_TONES[status]}`}>
+        {ICONS[status]}
+      </span>
+
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[15px] font-semibold">{file.name}</p>
+        <p className={`text-sm ${status === "failed" ? "text-rose-700 dark:text-rose-400" : "text-muted-foreground"}`}>
+          {status === "failed" ? error : status === "done" ? "Ready to study" : status === "uploading" ? <Stage /> : formatSize(file.size)}
+        </p>
+      </div>
+
+      {status === "failed" && !refused && (
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={busy}
+          className="flex h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-foreground-soft transition-colors hover:bg-foreground/7 hover:text-foreground disabled:opacity-40"
+        >
+          <RotateCcw size={15} />
+          Retry
+        </button>
+      )}
+
+      {status !== "uploading" && (
+        <IconButton icon={X} size={16} label={`Remove ${file.name} from this list`} onClick={onRemove} />
+      )}
+
+      {status === "uploading" && (
+        <m.span
+          aria-hidden="true"
+          className="absolute bottom-0 left-0 h-0.5 w-1/3 bg-primary"
+          animate={{ x: ["-100%", "300%"] }}
+          transition={{ duration: 1.5, ease: "easeInOut", repeat: Infinity }}
+        />
+      )}
+    </m.li>
+  );
+}
+
+// Drop target for lecture PDFs: drag any number in or click to browse, then
+// upload them one after another. One that fails doesn't stop the rest.
+//
+// onUpload(file) resolves when it worked and throws when it didn't.
+// onFinished(results, failed) gets what it resolved to for each file that
+// worked, and how many didn't, once they have all been tried. Extra controls, such as a subject picker, go in
+// `children`. `compact` lays it out as a low strip.
+function PdfDropzone({ onUpload, onFinished, disabled = false, compact = false, children, idleHint = "Text is extracted and indexed so the AI can cite it." }) {
+  const inputRef = useRef(null);
+
+  // { id, file, status: waiting | uploading | done | failed, error, refused }
+  const [items, setItems] = useState([]);
+  const [dragging, setDragging] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const inactive = disabled || busy;
+  const waiting = items.filter((item) => item.status === "waiting");
+  const doneCount = items.filter((item) => item.status === "done").length;
+
+  // Missing the target would make the browser leave the app for the PDF
   useEffect(() => {
-    if (!uploadedName) {
-      return undefined;
-    }
+    const stay = (event) => event.preventDefault();
 
-    const timer = setTimeout(() => setUploadedName(""), 3200);
+    window.addEventListener("dragover", stay);
+    window.addEventListener("drop", stay);
 
-    return () => clearTimeout(timer);
-  }, [uploadedName]);
+    return () => {
+      window.removeEventListener("dragover", stay);
+      window.removeEventListener("drop", stay);
+    };
+  }, []);
 
-  function choose(candidate) {
-    setUploadedName("");
+  function choose(files) {
+    const isListed = (file) => items.some((item) => item.status === "waiting" && item.file.name === file.name && item.file.size === file.size);
 
-    if (!candidate) {
-      return;
-    }
+    setItems((current) => [
+      // What's finished makes room for the next lot
+      ...current.filter((item) => item.status === "waiting" || (item.status === "failed" && !item.refused)),
+      ...[...files].filter((file) => !isListed(file)).map((file) => {
+        const problem = refusal(file);
 
-    if (!isPdf(candidate)) {
-      setFile(null);
-      setLocalError(`"${candidate.name}" isn't a PDF. Please choose a .pdf file.`);
-      return;
-    }
+        nextId += 1;
 
-    if (candidate.size > MAX_UPLOAD_MB * 1024 * 1024) {
-      setFile(null);
-      setLocalError(`"${candidate.name}" is ${formatSize(candidate.size)}. The maximum size is ${MAX_UPLOAD_MB} MB.`);
-      return;
-    }
+        return { id: nextId, file, status: problem ? "failed" : "waiting", error: problem, refused: Boolean(problem) };
+      }),
+    ]);
 
-    setLocalError("");
-    setFile(candidate);
+    // So the same file can be chosen again
+    inputRef.current.value = "";
   }
 
-  function clearFile() {
-    setFile(null);
-    setLocalError("");
+  const update = (id, changes) =>
+    setItems((current) => current.map((item) => (item.id === id ? { ...item, ...changes } : item)));
 
-    if (inputRef.current) {
-      inputRef.current.value = "";
+  async function upload(queue) {
+    const results = [];
+
+    setBusy(true);
+
+    for (const item of queue) {
+      update(item.id, { status: "uploading", error: null });
+
+      try {
+        results.push(await onUpload(item.file));
+        update(item.id, { status: "done" });
+      } catch (err) {
+        update(item.id, { status: "failed", error: err.message || "Could not upload this PDF." });
+      }
     }
-  }
 
-  async function handleUpload() {
-    if (!file || inactive) {
-      return;
-    }
+    setBusy(false);
 
-    setStage(0);
-    setUploading(true);
-
-    const ok = await onUpload(file);
-
-    setUploading(false);
-
-    if (ok) {
-      setUploadedName(file.name);
-      clearFile();
+    if (results.length > 0) {
+      onFinished?.(results, queue.length - results.length);
     }
   }
 
@@ -125,7 +195,7 @@ function PdfDropzone({ onUpload, disabled = false, compact = false, children, id
     setDragging(false);
 
     if (!inactive) {
-      choose(event.dataTransfer.files?.[0]);
+      choose(event.dataTransfer.files);
     }
   }
 
@@ -157,8 +227,9 @@ function PdfDropzone({ onUpload, disabled = false, compact = false, children, id
         <input
           ref={inputRef}
           type="file"
+          multiple
           accept=".pdf,application/pdf"
-          onChange={(event) => choose(event.target.files?.[0])}
+          onChange={(event) => choose(event.target.files)}
           disabled={inactive}
           className="sr-only"
         />
@@ -175,122 +246,48 @@ function PdfDropzone({ onUpload, disabled = false, compact = false, children, id
 
         <span className={`min-w-0 ${compact ? "" : "mt-5"}`}>
           <span className={`block font-display font-bold text-foreground ${compact ? "text-lg leading-snug sm:text-xl" : "text-2xl"}`}>
-            {dragging ? "Drop it here" : "Drop a lecture PDF, or click to browse"}
+            {dragging ? "Drop them here" : "Drop lecture PDFs, or click to browse"}
           </span>
           <span className={`block text-foreground-soft ${compact ? "max-sm:hidden" : "mt-1"}`}>{idleHint}</span>
         </span>
       </label>
 
-      <AnimatePresence initial={false}>
-        {localError && (
-          <m.p
-            key="error"
-            role="alert"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            className="mt-3 overflow-hidden text-sm text-rose-700 dark:text-rose-400"
-          >
-            {localError}
-          </m.p>
-        )}
+      <p role="status" className="sr-only">
+        {busy
+          ? `Uploading, ${doneCount} of ${items.length} done`
+          : doneCount > 0
+          ? `${plural(doneCount, "PDF")} ready to study`
+          : ""}
+      </p>
 
-        {uploadedName && (
-          <m.div
-            key="done"
-            role="status"
-            initial={{ opacity: 0, y: 8, scale: 0.97 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.97 }}
-            transition={{ type: "spring", stiffness: 300, damping: 24 }}
-            className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-medium text-emerald-800 dark:text-emerald-400"
-          >
-            <m.span
-              initial={{ scale: 0, rotate: -45 }}
-              animate={{ scale: 1, rotate: 0 }}
-              transition={{ type: "spring", stiffness: 400, damping: 14 }}
-            >
-              <CheckCircle2 size={18} />
-            </m.span>
-            <span className="min-w-0 truncate">{uploadedName} is ready to study.</span>
-          </m.div>
-        )}
+      {items.length > 0 && (
+        <ul aria-label="Chosen files" className="open-list mt-4">
+          <AnimatePresence initial={false}>
+            {items.map((item) => (
+              <FileRow
+                key={item.id}
+                item={item}
+                busy={inactive}
+                onRemove={() => setItems((current) => current.filter((other) => other.id !== item.id))}
+                onRetry={() => upload([item])}
+              />
+            ))}
+          </AnimatePresence>
+        </ul>
+      )}
 
-        {file && (
-          <m.div
-            key="file"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ type: "spring", stiffness: 300, damping: 26 }}
-            className="mt-3 border-y border-hairline py-4"
-          >
-            <div className="flex items-center gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-500">
-                <FileText size={19} />
-              </span>
-
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-foreground">
-                  {file.name}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {formatSize(file.size)}
-                </p>
-              </div>
-
-              {!uploading && (
-                <button
-                  type="button"
-                  onClick={clearFile}
-                  aria-label="Remove selected file"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-hover hover:text-foreground"
-                >
-                  <X size={16} />
-                </button>
-              )}
-            </div>
-
-            {uploading && (
-              <div className="mt-4" aria-live="polite">
-                <div className="h-1.5 overflow-hidden rounded-full bg-foreground/10">
-                  <m.div
-                    className="h-full w-1/3 rounded-full bg-primary"
-                    initial={{ x: "-110%" }}
-                    animate={{ x: "320%" }}
-                    transition={{ duration: 1.3, ease: "easeInOut", repeat: Infinity }}
-                  />
-                </div>
-
-                <AnimatePresence mode="wait" initial={false}>
-                  <m.p
-                    key={stage}
-                    initial={{ opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -4 }}
-                    className="mt-2 text-xs text-muted-foreground"
-                  >
-                    {STAGES[stage]}
-                  </m.p>
-                </AnimatePresence>
-              </div>
-            )}
-          </m.div>
-        )}
-      </AnimatePresence>
-
-      {(children || file) && (
+      {(children || waiting.length > 0 || busy) && (
         <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
           {children}
 
           <TactileButton
             icon={UploadCloud}
-            onClick={handleUpload}
-            loading={uploading}
-            disabled={!file || disabled}
+            onClick={() => upload(waiting)}
+            loading={busy}
+            disabled={waiting.length === 0 || disabled}
             className="sm:ml-auto"
           >
-            {uploading ? "Processing..." : "Upload PDF"}
+            {busy ? "Uploading..." : waiting.length > 1 ? `Upload ${waiting.length} PDFs` : "Upload PDF"}
           </TactileButton>
         </div>
       )}

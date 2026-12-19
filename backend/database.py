@@ -1184,6 +1184,7 @@ def get_documents(user_id):
                     d.subject_id,
                     d.user_id,
                     d.created_at,
+                    d.file_path IS NOT NULL AS has_file,
 
                     COUNT(c.id) AS total_chunks
 
@@ -1213,7 +1214,8 @@ def get_documents(user_id):
                 "total_chunks": row["total_chunks"],
                 "subject_id": row["subject_id"],
                 "user_id": row["user_id"],
-                "created_at": row["created_at"]
+                "created_at": row["created_at"],
+                "has_file": row["has_file"]
             }
             for row in rows
         ]
@@ -2019,6 +2021,74 @@ def get_document(
             )
 
             return cursor.fetchone()
+
+    finally:
+        connection.close()
+
+
+# ============================================================
+# MOVE A DOCUMENT TO ANOTHER SUBJECT
+# ============================================================
+
+def move_document(
+    document_id,
+    user_id,
+    subject_id
+):
+    """
+    Put a document in another of the user's subjects, or in none.
+    Returns None if the document or the subject isn't theirs.
+    Quizzes, decks and summaries already made from it stay where
+    they are.
+    """
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+
+            cursor.execute(
+                """
+                UPDATE documents
+
+                SET subject_id = %s
+
+                WHERE id = %s
+                AND user_id = %s
+                AND (
+                    %s::integer IS NULL
+                    OR EXISTS (
+                        SELECT 1
+                        FROM subjects
+                        WHERE id = %s
+                        AND user_id = %s
+                    )
+                )
+
+                RETURNING
+                    id,
+                    filename,
+                    subject_id;
+                """,
+                (
+                    subject_id,
+                    document_id,
+                    user_id,
+                    subject_id,
+                    subject_id,
+                    user_id
+                )
+            )
+
+            document = cursor.fetchone()
+
+        connection.commit()
+
+        return document
+
+    except Exception:
+        connection.rollback()
+        raise
 
     finally:
         connection.close()
@@ -2862,6 +2932,118 @@ def save_quiz_attempt(
                         row["is_correct"]
                     )
                 )
+
+        connection.commit()
+
+        return attempt
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+# ============================================================
+# SELF-MARK A WRITTEN ANSWER
+# ============================================================
+
+def mark_written_answer(
+    attempt_id,
+    quiz_id,
+    user_id,
+    question_id,
+    is_correct
+):
+    """
+    Record whether the student got a written question right, by their
+    own judgement (None takes the mark back), and work the attempt's
+    score out again. Returns the attempt, or None if there is no such
+    written answer.
+    """
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+
+            # Locked, so two marks at once both end up in the score
+            cursor.execute(
+                """
+                SELECT id
+                FROM quiz_attempts
+                WHERE id = %s
+                AND quiz_id = %s
+                AND user_id = %s
+                FOR UPDATE;
+                """,
+                (
+                    attempt_id,
+                    quiz_id,
+                    user_id
+                )
+            )
+
+            if not cursor.fetchone():
+                return None
+
+            cursor.execute(
+                """
+                UPDATE quiz_attempt_answers qaa
+                SET is_correct = %s
+                FROM quiz_questions qq
+                WHERE qaa.attempt_id = %s
+                AND qaa.question_id = %s
+                AND qq.id = qaa.question_id
+                AND qq.question_type <> 'mcq'
+                RETURNING qaa.id;
+                """,
+                (
+                    is_correct,
+                    attempt_id,
+                    question_id
+                )
+            )
+
+            if not cursor.fetchone():
+                return None
+
+            cursor.execute(
+                """
+                UPDATE quiz_attempts
+                SET
+                    graded_questions = marks.graded,
+                    correct_count = marks.correct,
+                    score_percent = ROUND(
+                        100.0 * marks.correct / NULLIF(marks.graded, 0),
+                        2
+                    )
+                FROM (
+                    SELECT
+                        COUNT(is_correct) AS graded,
+                        COUNT(*) FILTER (WHERE is_correct) AS correct
+                    FROM quiz_attempt_answers
+                    WHERE attempt_id = %s
+                ) marks
+                WHERE id = %s
+                RETURNING
+                    id,
+                    quiz_id,
+                    total_questions,
+                    graded_questions,
+                    correct_count,
+                    score_percent,
+                    submitted_late,
+                    created_at;
+                """,
+                (
+                    attempt_id,
+                    attempt_id
+                )
+            )
+
+            attempt = cursor.fetchone()
 
         connection.commit()
 
@@ -3746,6 +3928,95 @@ def get_user_password_hash(
             row = cursor.fetchone()
 
             return row["password_hash"] if row else None
+
+    finally:
+        connection.close()
+
+
+# ============================================================
+# CHANGE A USER'S NAME OR PASSWORD
+# ============================================================
+
+def update_user_name(
+    user_id,
+    name
+):
+    """
+    Rename a user. Returns None if they no longer exist.
+    """
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+
+            cursor.execute(
+                """
+                UPDATE users
+
+                SET name = %s
+
+                WHERE id = %s
+
+                RETURNING
+                    id,
+                    name,
+                    email,
+                    is_admin,
+                    created_at;
+                """,
+                (
+                    name,
+                    user_id
+                )
+            )
+
+            user = cursor.fetchone()
+
+        connection.commit()
+
+        return user
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+def update_user_password(
+    user_id,
+    password_hash
+):
+    """
+    Replace a user's password hash.
+    """
+
+    connection = get_connection()
+
+    try:
+        with connection.cursor() as cursor:
+
+            cursor.execute(
+                """
+                UPDATE users
+
+                SET password_hash = %s
+
+                WHERE id = %s;
+                """,
+                (
+                    password_hash,
+                    user_id
+                )
+            )
+
+        connection.commit()
+
+    except Exception:
+        connection.rollback()
+        raise
 
     finally:
         connection.close()

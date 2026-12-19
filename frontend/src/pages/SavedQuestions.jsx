@@ -7,8 +7,8 @@ import {
   ChevronDown,
   Eye,
   EyeOff,
-  FileText,
   GraduationCap,
+  Layers,
   Trash2,
 } from "lucide-react";
 
@@ -24,9 +24,12 @@ import CopyButton from "../components/ui/CopyButton";
 import FilterPill from "../components/ui/FilterPill";
 import IconButton from "../components/ui/IconButton";
 import SearchField from "../components/ui/SearchField";
+import MathText from "../components/ui/MathText";
 import Segmented from "../components/ui/Segmented";
+import TactileButton from "../components/ui/TactileButton";
 import { Loading, SavedSkeleton } from "../components/ui/Skeletons";
 import { formatDate, subjectAccent } from "../components/ui/helpers";
+import { withoutCitations } from "../lib/citations";
 import { confirmAction } from "../lib/confirm";
 
 const SOURCES = {
@@ -182,7 +185,7 @@ function SavedQuestions() {
           >
             <span className="min-w-0 flex-1">
               <span className={`block break-words font-display text-lg font-bold leading-snug sm:text-xl ${expanded ? "" : "line-clamp-2"}`}>
-                {item.question}
+                <MathText>{item.question}</MathText>
               </span>
               <span className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[15px] text-foreground-soft">
                 <span className="flex items-center gap-1.5">
@@ -229,7 +232,12 @@ function SavedQuestions() {
               className="overflow-hidden"
             >
               <div className="pb-5 pt-1">
-                <MarkdownContent content={item.answer} className="max-w-[72ch]" />
+                <MarkdownContent
+                  content={item.citations?.length > 0 ? item.answer : withoutCitations(item.answer)}
+                  sources={item.citations}
+                  onCite={setViewing}
+                  className="max-w-[72ch]"
+                />
 
                 {item.citations?.length > 0 && (
                   <div className="mt-5 flex flex-wrap gap-2">
@@ -241,7 +249,7 @@ function SavedQuestions() {
                         disabled={!citation.document_id}
                         className="inline-flex h-11 max-w-full items-center gap-2 rounded-full bg-marker px-3.5 text-sm font-semibold text-ink transition hover:shadow-[0_0_0_4px_rgb(255_221_74/0.35)] disabled:pointer-events-none"
                       >
-                        <FileText size={15} className="shrink-0" />
+                        <span className="shrink-0 tabular-nums">{index + 1}</span>
                         <span className="truncate">{citation.filename}</span>
                         <span className="shrink-0 font-normal">page {citation.page}</span>
                       </button>
@@ -250,7 +258,7 @@ function SavedQuestions() {
                 )}
 
                 <div className="-ml-3 mt-2">
-                  <CopyButton text={`${item.question}\n\n${item.answer}`} />
+                  <CopyButton text={`${item.question}\n\n${withoutCitations(item.answer)}`} />
                 </div>
               </div>
             </m.div>
@@ -265,7 +273,22 @@ function SavedQuestions() {
       <PageHeader
         width="max-w-5xl"
         title="Saved questions"
-        description="Answer each one in your head, then open it to check."
+        description="Everything you kept to come back to."
+        actions={
+          filteredItems.length > 0 && (
+            <TactileButton
+              icon={Layers}
+              onClick={() =>
+                navigate("/saved-questions/test", {
+                  viewTransition: true,
+                  state: { ids: filteredItems.map((item) => item.id) },
+                })
+              }
+            >
+              {filteredItems.length === items.length ? "Test me" : `Test me on these ${filteredItems.length}`}
+            </TactileButton>
+          )
+        }
       />
 
       <PageBody width="max-w-5xl">

@@ -341,6 +341,13 @@
   }
 }
 
+/* A formula wider than the page scrolls by itself */
+.katex-display {
+  margin: 1rem 0;
+  overflow: auto hidden;
+  padding-block: 0.25rem;
+}
+
 /* Highlighter stroke behind a word */
 @utility marker {
   color: var(--color-ink);

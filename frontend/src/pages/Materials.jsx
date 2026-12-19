@@ -5,9 +5,10 @@ import { FileText } from "lucide-react";
 
 import {
   deleteDocument,
+  moveDocument,
   uploadPdf,
 } from "../api/api";
-import { refreshStudyData } from "../api/queries";
+import { refreshStudyData, updateList } from "../api/queries";
 import CitationViewer from "../components/CitationViewer";
 import DocumentRow from "../components/DocumentRow";
 import EmptyState from "../components/EmptyState";
@@ -51,6 +52,7 @@ function Materials() {
   const [uploading, setUploading] = useState(false);
 
   const [deletingId, setDeletingId] = useState(null);
+  const [movingId, setMovingId] = useState(null);
 
   // PDF open in the side viewer, shaped like an AI citation
   const [viewing, setViewing] = useState(null);
@@ -97,21 +99,16 @@ function Materials() {
       .sort(COMPARE[sortBy]);
   }, [documents, subjectFilter, search, sortBy]);
 
-  // Called by the dropzone; resolves true when the upload worked
+  // Called by the dropzone, which shows what went wrong itself
   async function handleUpload(file) {
     try {
       setUploading(true);
-      setError("");
 
-      await uploadPdf(file, uploadSubjectId || null);
+      const result = await uploadPdf(file, uploadSubjectId || null);
 
-      await refreshStudyData();
+      refreshStudyData();
 
-      return true;
-    } catch (err) {
-      setError(err.message || "Could not upload PDF.");
-
-      return false;
+      return result;
     } finally {
       setUploading(false);
     }
@@ -143,6 +140,26 @@ function Materials() {
       setError(err.message || "Could not delete document.");
     } finally {
       setDeletingId(null);
+    }
+  }
+
+  async function handleMove(doc, subjectId) {
+    const put = (id) =>
+      updateList("documents", (current) => current.map((item) => (item.id === doc.id ? { ...item, subject_id: id } : item)));
+
+    try {
+      setMovingId(doc.id);
+      setError("");
+      put(subjectId);
+
+      await moveDocument(doc.id, subjectId);
+
+      refreshStudyData();
+    } catch (err) {
+      put(doc.subject_id);
+      setError(err.message || "Could not move this PDF.");
+    } finally {
+      setMovingId(null);
     }
   }
 
@@ -229,13 +246,13 @@ function Materials() {
         <div className="mt-5">
           {loading ? (
             <Loading label="Loading your PDFs">
-              <RowsSkeleton lead="h-13 w-11" buttons={2} />
+              <RowsSkeleton lead="h-16 w-13" buttons={2} />
             </Loading>
           ) : loadError ? null : documents.length === 0 ? (
             <EmptyState
               icon={FileText}
               title="Your library is empty"
-              description="Drop your first lecture PDF above and start learning from it."
+              description="Drop your first lecture PDFs above and start learning from it."
             />
           ) : visibleDocuments.length === 0 ? (
             <div className="py-12 text-center text-lg text-foreground-soft">
@@ -254,6 +271,9 @@ function Materials() {
                       key={doc.id}
                       document={doc}
                       subjectName={subjectNameById[doc.subject_id] || null}
+                      subjects={subjects}
+                      onMove={(subjectId) => handleMove(doc, subjectId)}
+                      moving={movingId === doc.id}
                       onAsk={() => navigate(`/ai-assistant?document=${doc.id}`, { viewTransition: true })}
                       onView={(from) => setViewing({ document_id: doc.id, filename: doc.filename, page: 1, snippet: null, from })}
                       onDelete={() => handleDelete(doc)}

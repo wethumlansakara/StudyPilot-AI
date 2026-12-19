@@ -7,7 +7,8 @@ import TactileButton from "../ui/TactileButton";
 
 const cancel = () => answerConfirm(false);
 
-// Shows whatever confirmAction() is asking
+// Shows whatever confirmAction() is asking. It looks like a deletion unless the
+// request brings its own `icon`, `variant` and `cancel` label.
 function ConfirmHost() {
   const request = useConfirmRequest();
 
@@ -21,9 +22,9 @@ function ConfirmHost() {
 
             <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
               <TactileButton variant="secondary" data-autofocus onClick={cancel}>
-                Cancel
+                {request.cancel || "Cancel"}
               </TactileButton>
-              <TactileButton variant="danger" icon={Trash2} onClick={() => answerConfirm(true)}>
+              <TactileButton variant={request.variant || "danger"} icon={request.icon || Trash2} onClick={() => answerConfirm(true)}>
                 {request.action}
               </TactileButton>
             </div>
